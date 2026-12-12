@@ -1,0 +1,21 @@
+{
+  "pairs": 31891,
+  "abs_change_quantiles_deg": {
+    "0.5": 0.061,
+    "0.95": 0.189,
+    "0.99": 0.289,
+    "0.999": 0.602
+  },
+  "mounting_offset_median_deg": {
+    "Node1": 5.67,
+    "Node2": 5.17
+  },
+  "mean_abs_change_rain_vs_dry": [
+    0.075,
+    0.075
+  ],
+  "mae": 0.07342957283696189,
+  "baseline_mae": 0.07340627729034714,
+  "loo_mae": 0.07686478271454561,
+  "loo_baseline_mae": 0.07538631374874072
+}

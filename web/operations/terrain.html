@@ -1,0 +1,1714 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SmartSlope · Site Digital Twin</title>
+<!--
+  SmartSlope realistic site digital twin (Three.js r178, ES modules, no build step).
+
+  Parent (Flutter) -> iframe, same-origin postMessage (object or JSON string):
+    { type:'smartslope-readings', demo?,
+      device_id, risk_level, sensor_status, created_at,
+      soil_pct, rain_pct, rain_wet, vib_last_60s, tilt_deg, accel_x_g, accel_y_g, accel_z_g, temperature, humidity,
+      ai_risk_level, ai_data_quality, ai_evaluated_at, ai_newer_readings,
+      history:   [ slope_readings rows, newest first ],
+      actuator:  { recorded_at, traffic_light:'GREEN|YELLOW|RED|UNKNOWN', barrier:'OPEN|CLOSED|UNKNOWN', servo_angle_deg, buzzer_on, voice_on, control_source },
+      events:    [ { id, type:'warning'|'high_risk', status, started_at } ],
+      prediction:{ issued_at, due_at, current_tilt_deg, predicted_tilt_deg, actual_tilt_deg, no_change_baseline_deg },   // optional
+      model:     { version, intercept, coef_soil, coef_rain, coef_tilt, coef_vibration, mae, rmse, baseline_mae, baseline_rmse, active } // optional, ACTIVE model only
+    }
+  iframe -> parent:
+    { type:'smartslope-twin-ready' }
+    { type:'smartslope-twin-select', id, title }      id: S1..S6, J1..J10, A1..A4, N1..N5 or 'E|<type>|<event id>'
+
+  Honest-data rules: actuator states are shown only from fresh telemetry (<= 45 s); otherwise NOT REPORTED.
+  Scenario / failure / demo modes are always labelled. Geometry and pin positions are representative, not surveyed.
+-->
+<style>
+  :root{--panel:#0b1622d9;--line:#ffffff1f;--ink:#eef5fb;--mute:#93a8bb;--ok:#34d399;--warn:#fbbf24;--high:#f43f5e;--grey:#94a3b8;--accent:#8b7cf6}
+  *{box-sizing:border-box}
+  html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#0a131d;color:var(--ink);
+    font:12px/1.35 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+  #scene{position:absolute;inset:0}#scene canvas{display:block;width:100%;height:100%;outline:none}
+  .panel{position:absolute;background:var(--panel);border:1px solid var(--line);border-radius:14px;
+    backdrop-filter:blur(16px) saturate(1.2);-webkit-backdrop-filter:blur(16px) saturate(1.2);box-shadow:0 18px 44px #0009}
+  .h{font-size:9.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--mute);font-weight:800;margin:0 0 6px}
+  button{font:inherit;color:#d6e4ef;background:#ffffff0d;border:1px solid #ffffff1f;border-radius:9px;padding:6px 9px;cursor:pointer;white-space:nowrap;transition:.15s}
+  button:hover{background:#ffffff1a;border-color:#ffffff3a}
+  button.on{background:linear-gradient(135deg,#5b4bd6,#7c6cf3);border-color:#a99cff;color:#fff}
+  #topbar{top:12px;left:12px;display:flex;gap:6px;align-items:center;padding:5px 7px;border-radius:999px;flex-wrap:wrap;max-width:calc(100% - 330px)}
+  .brand{font-weight:900;letter-spacing:.08em;font-size:11px;padding:0 6px}
+  .chip{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:999px;font-size:10.5px;font-weight:800;letter-spacing:.03em;border:1px solid var(--line);background:#ffffff0a}
+  .dot{width:7px;height:7px;border-radius:50%;background:var(--grey);box-shadow:0 0 9px currentColor}
+  .pulse{animation:pulse 1.3s infinite}@keyframes pulse{50%{opacity:.3}}
+  /* status column */
+  #right{position:absolute;top:12px;right:12px;bottom:70px;width:290px;display:flex;flex-direction:column;gap:10px;pointer-events:none}
+  #right>.panel{position:relative;pointer-events:auto}
+  #status{flex:none;padding:12px 13px}
+  .sec{padding:9px 0;border-top:1px solid #ffffff12}.sec:first-of-type{border-top:0;padding-top:0}
+  .row{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:2px 0}
+  .row .k{color:var(--mute)}.row b{font-size:11.5px;text-align:right}
+  .fc{display:flex;align-items:flex-end;gap:10px;margin-top:2px}
+  .fc .big{font-size:26px;font-weight:900;line-height:1}.fc .arrow{color:var(--mute);font-size:16px;padding-bottom:3px}
+  .fc small{display:block;color:var(--mute);font-size:10px;font-weight:600;margin-bottom:3px}
+  .gauge{position:relative;height:8px;border-radius:9px;margin:9px 0 3px;background:linear-gradient(90deg,var(--ok) 0 37.5%,var(--warn) 37.5% 62.5%,var(--high) 62.5%)}
+  .gauge i{position:absolute;top:-4px;width:3px;height:16px;border-radius:3px;background:#fff;box-shadow:0 0 6px #000;transform:translateX(-1px)}
+  .gauge i.pred{background:#c4b5fd;height:16px;width:9px;border-radius:50%;top:-4px;transform:translateX(-4px);opacity:.95}
+  .ticks{display:flex;justify-content:space-between;color:var(--mute);font-size:9px}
+  #spark{width:100%;height:40px;display:block;margin-top:7px}
+  .note{color:var(--mute);font-size:10px;line-height:1.45}
+  .act{display:grid;grid-template-columns:34px 1fr;gap:10px;align-items:center}
+  .tl{width:30px;padding:4px;border-radius:7px;background:#11161c;border:1px solid #ffffff22;display:flex;flex-direction:column;gap:4px;align-items:center}
+  .tl span{width:16px;height:16px;border-radius:50%;background:#2a2f36;transition:.2s}
+  .tl .r.on{background:#ff3b4e;box-shadow:0 0 12px #ff3b4e}.tl .y.on{background:#fbbf24;box-shadow:0 0 12px #fbbf24}.tl .g.on{background:#22e08f;box-shadow:0 0 12px #22e08f}
+  /* left */
+  #left{top:56px;left:12px;width:190px;padding:10px;max-height:calc(100% - 136px);overflow:auto}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-bottom:10px}.grid2 button{padding:6px 4px;font-size:11px}
+  .grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-bottom:10px}.grid4 button{padding:5px 2px;font-size:10px}
+  .col{display:flex;flex-direction:column;gap:5px;margin-bottom:10px}.col button{text-align:left}
+  /* inspector */
+  #inspector{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;padding:0}
+  .tabs{display:flex;border-bottom:1px solid var(--line)}
+  .tabs button{flex:1;border:0;border-radius:0;background:transparent;padding:8px 4px;font-weight:800;color:var(--mute)}
+  .tabs button.on{color:#fff;background:transparent;box-shadow:inset 0 -2px 0 var(--accent)}
+  .tabbody{padding:10px 12px;overflow:auto;flex:1}
+  .code{display:inline-block;font-weight:900;font-size:10px;padding:2px 6px;border-radius:6px;background:#ffffff16;margin-right:6px}
+  .title{font-size:14px;font-weight:800;margin:6px 0 2px}.type{color:var(--mute);font-size:10.5px;margin-bottom:6px}
+  .kv{display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px dashed #ffffff14}
+  .kv span:first-child{color:var(--mute)}.kv span:last-child{font-weight:800;text-align:right}
+  .para{margin:8px 0 0;color:#c8d6e2;line-height:1.5}.para b{color:#fff}
+  .jl{display:flex;align-items:center;gap:7px;width:100%;text-align:left;margin-bottom:4px}
+  .jl .st{margin-left:auto;width:8px;height:8px;border-radius:50%;flex:none}
+  .group-h{margin:9px 0 5px;color:var(--mute);font-size:9.5px;font-weight:800;letter-spacing:.09em}
+  /* bottom */
+  #bottom{left:214px;right:314px;bottom:12px;padding:7px 9px;display:flex;gap:8px;align-items:center}
+  #bottom input{flex:1;accent-color:var(--accent);min-width:60px}
+  #tlabel{color:var(--mute);font-size:10.5px;text-align:right;min-width:120px}
+  #whatif{left:214px;bottom:64px;width:min(520px,calc(100% - 540px));min-width:290px;padding:12px;display:none}
+  #whatif.open{display:block}
+  .sl{display:grid;grid-template-columns:92px 1fr 48px;align-items:center;gap:8px;margin:5px 0}
+  .sl input{accent-color:var(--accent)}.sl output{text-align:right;font-weight:800}
+  .btnrow{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+  #simOut{margin-top:8px;padding:8px;border-radius:9px;background:#ffffff0a;font-weight:700}
+  #banner{top:56px;left:50%;transform:translateX(-50%);padding:7px 14px;border-radius:999px;font-weight:800;display:none;font-size:11px;letter-spacing:.04em;text-align:center;max-width:60%}
+  #banner.show{display:block}
+  #caption{left:50%;bottom:66px;transform:translateX(-50%);padding:10px 16px;max-width:520px;display:none;text-align:center;font-size:12.5px}
+  #caption.show{display:block}#caption b{display:block;font-size:13.5px;margin-bottom:3px}
+  .lbl{pointer-events:auto;cursor:pointer;padding:3px 7px;border-radius:8px;font-size:10px;font-weight:700;white-space:nowrap;
+    background:#0b1622cc;border:1px solid #ffffff33;color:#eef5fb;margin-top:-14px;user-select:none;backdrop-filter:blur(6px)}
+  .lbl b{font-weight:900;margin-right:4px;color:#c4b5fd}
+  .lbl.sel{border-color:#fff;background:#5b4bd6}.lbl.alert{border-color:var(--high);color:#ffd0d7}
+  #error{display:none;position:absolute;inset:0;align-items:center;justify-content:center;padding:30px;text-align:center;background:#0d1824;line-height:1.6;z-index:9}
+  #mini{display:none;left:12px;bottom:12px;padding:5px;gap:5px;flex-wrap:wrap}
+  body.compact #left,body.compact #inspector,body.compact #bottom,body.compact #whatif,body.compact .full,body.compact #caption{display:none!important}
+  body.compact #right{width:230px;bottom:auto}body.compact #status{padding:9px 10px}body.compact .fc .big{font-size:20px}
+  body.compact #mini{display:flex}body.compact #topbar{max-width:calc(100% - 260px)}
+  body.compact .lbl:not(.g-S):not(.g-A){display:none!important}body.compact .lbl{font-size:9px;padding:2px 5px}
+
+body.console-mode #right,body.console-mode #left,body.console-mode #bottom,body.console-mode #mini,body.console-mode #banner,body.console-mode #topbar,body.console-mode #caption,body.console-mode #whatif{display:none!important}
+.zone-marker{background:#1c1931ed;color:white;border:2px solid var(--zone);padding:5px 9px;border-radius:14px;font-weight:800;pointer-events:auto;box-shadow:0 2px 6px #2229}
+.zone-marker.active{background:#6038c9}
+</style>
+<script type="importmap">
+{"imports":{"three":"./vendor/three/build/three.module.js",
+            "three/addons/":"./vendor/three/examples/jsm/"}}
+</script>
+</head>
+<body>
+<div id="scene" aria-label="3D site model of the monitored slope, road and SmartSlope equipment"></div>
+
+<div id="topbar" class="panel">
+  <span class="brand">SMARTSLOPE · SITE TWIN</span>
+  <span class="chip"><i class="dot pulse" id="modeDot"></i><span id="modeText">WAITING FOR DATA</span></span>
+  <span class="chip" id="sysChip">SYSTEM —</span>
+  <span class="chip" id="ageChip">—</span>
+</div>
+<div id="banner" class="panel"></div>
+<div id="caption" class="panel"></div>
+
+<div id="right">
+<div id="status" class="panel">
+  <div class="sec">
+    <div class="h">Risk status</div>
+    <div class="row"><span class="k">ESP32 stored risk</span><b id="devRisk">—</b></div>
+    <div class="row"><span class="k">Rule (3°/5° + 0.3° movement)</span><b id="ruleRisk">—</b></div>
+    <div class="row"><span class="k">10-min tilt change (noise ≤ 0.30°)</span><b id="moveVal">—</b></div>
+    <div class="row"><span class="k">AI explanation (Groq)</span><b id="aiRisk">—</b></div>
+  </div>
+  <div class="sec">
+    <div class="h">10-minute tilt forecast (MLR)</div>
+    <div class="fc"><div><small>Tilt now</small><span class="big" id="tiltNow">—</span></div><span class="arrow">→</span>
+      <div><small id="predLab">t + 10 min</small><span class="big" id="tiltPred" style="color:#c4b5fd">—</span></div></div>
+    <div class="gauge"><i id="gNow" style="left:0%"></i><i class="pred" id="gPred" style="left:0%;display:none"></i></div>
+    <div class="ticks"><span>0°</span><span>3° warning</span><span>5° high</span><span>8°</span></div>
+    <div class="note" id="modelNote">No trained model</div>
+    <canvas id="spark" class="full" width="520" height="80" title="Tilt history with forecast"></canvas>
+  </div>
+  <div class="sec full">
+    <div class="h">Actuators</div>
+    <div class="act">
+      <div class="tl"><span class="r" id="tlR"></span><span class="y" id="tlY"></span><span class="g" id="tlG"></span></div>
+      <div>
+        <div class="row"><span class="k">SG90 barrier</span><b id="actBarrier">—</b></div>
+        <div class="row"><span class="k">Buzzer · Voice</span><b id="actSound">—</b></div>
+        <div class="note" id="actNote">—</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="inspector" class="panel">
+  <div class="tabs"><button class="on" data-tab="detail">Inspector</button><button data-tab="list">Junctions</button></div>
+  <div class="tabbody" id="tab-detail"></div>
+  <div class="tabbody" id="tab-list" style="display:none"></div>
+</div>
+</div>
+
+<div id="left" class="panel">
+  <div class="h">Views</div>
+  <div class="grid2" id="views">
+    <button data-view="overview">Overview</button><button data-view="crest">Crest</button>
+    <button data-view="station">Station</button><button data-view="road">Road</button>
+    <button data-view="section">Section</button><button data-view="network">Network</button>
+  </div>
+  <div class="h">Environment</div>
+  <div class="grid4" id="tod">
+    <button data-tod="auto">Auto</button><button data-tod="day" class="on">Day</button><button data-tod="dusk">Dusk</button><button data-tod="night">Night</button>
+  </div>
+  <div class="h">Graphics</div>
+  <div class="grid2"><button data-q="high" title="Ambient occlusion, full grass, sharper">High quality</button><button data-q="fast" title="For slower laptops">Fast</button></div>
+  <div class="h">Layers</div>
+  <div class="col" id="layers">
+    <button data-layer="labels" class="on">◈ Junction labels</button>
+    <button data-layer="data" class="on">⇢ Data flow</button>
+    <button data-layer="heat" class="on">◉ Risk zone</button>
+    <button data-layer="section">▤ Cross-section</button>
+    <button data-layer="weather" class="on">☂ Live weather</button>
+    <button data-layer="traffic" class="on">⛟ Traffic</button>
+  </div>
+  <div class="h">Tools</div>
+  <div class="col">
+    <button id="tourBtn">▶ Guided tour</button>
+    <button id="whatifBtn">⚗ What-if scenario</button>
+    <button id="failBtn">⚠ Simulate slope failure</button>
+    <button id="shotBtn">⤓ Snapshot PNG</button>
+  </div>
+</div>
+
+<div id="whatif" class="panel">
+  <div class="h">What-if scenario · simulated inputs, not live data</div>
+  <div class="sl"><span>Soil moisture</span><input type="range" id="sSoil" min="0" max="100" value="45"><output id="oSoil"></output></div>
+  <div class="sl"><span>Rain plate</span><input type="range" id="sRain" min="0" max="100" value="10"><output id="oRain"></output></div>
+  <div class="sl"><span>Tilt</span><input type="range" id="sTilt" min="0" max="10" step="0.1" value="1"><output id="oTilt"></output></div>
+  <div class="sl"><span>Vibration/60s</span><input type="range" id="sVib" min="0" max="120" value="4"><output id="oVib"></output></div>
+  <div class="btnrow">
+    <button id="simLive">From live values</button>
+    <button id="simNormal">Scene 1 · Dry stable</button>
+    <button id="simWarn">Scene 2 · Water applied</button>
+    <button id="simHigh">Scene 3 · Tilt + vibration</button>
+    <button id="simExit">Exit</button>
+  </div>
+  <div id="simOut">—</div>
+</div>
+
+<div id="bottom" class="panel">
+  <button id="liveBtn" class="on">● LIVE</button>
+  <button id="playBtn" title="Replay history">▶</button>
+  <input type="range" id="timeline" min="0" max="0" value="0" aria-label="History timeline">
+  <span id="tlabel">No history loaded</span>
+</div>
+
+<div id="mini" class="panel">
+  <button data-view="overview">Overview</button><button data-view="station">Station</button><button data-view="road">Road</button>
+</div>
+
+<div id="error">The 3D model could not start. Enable WebGL and reload, or switch to the zone map.</div>
+
+<script type="module">
+import * as THREE from 'three';
+document.body.classList.add('console-mode');
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { Sky } from 'three/addons/objects/Sky.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+
+/* =====================================================================
+   1. CONSTANTS – thresholds follow the proposal (slide 11) and ai_engine
+   ===================================================================== */
+const TH = { soilWarn: 65, rainWarn: 55, rainHigh: 70, vibWarn: 40, vibHigh: 80, tiltWarn: 3, tiltHigh: 5, staleSec: 45, actStaleSec: 45,
+  moveNoise: .30,      // 99th percentile of 10-min MPU6050 change on a stable slope (Pukrongta et al. 2025 data)
+  disturbJump: 1.5, disturbGap: 120 };   // a >=1.5 deg step right after a >=2 min data gap = re-installed / disturbed sensor
+const ENG_HALF = 16, BASE = -10, SLIP_HALF = 6;
+const C = { ok: 0x34d399, warn: 0xfbbf24, high: 0xf43f5e, grey: 0x94a3b8, accent: 0x8b7cf6, pred: 0xc4b5fd };
+const $ = id => document.getElementById(id);
+const sm = THREE.MathUtils.smoothstep, clamp = THREE.MathUtils.clamp, lerp = THREE.MathUtils.lerp, d2r = THREE.MathUtils.degToRad;
+const hex = c => '#' + new THREE.Color(c).getHexString();
+const line = (n, f) => Array.from({ length: n }, (_, i) => f(i / (n - 1)));
+
+/* =====================================================================
+   2. SITE GEOMETRY (metres). x: crest(-) → slope → toe wall → road → river → estate(+)
+      z: along the road. Engineered slope |z| < 16, natural forested hill beyond.
+   ===================================================================== */
+function hash(x, z){ const s = Math.sin(x * 127.1 + z * 311.7) * 43758.5453; return s - Math.floor(s); }
+function vnoise(x, z){
+  const xi = Math.floor(x), zi = Math.floor(z), xf = x - xi, zf = z - zi, u = xf*xf*(3-2*xf), v = zf*zf*(3-2*zf);
+  return lerp(lerp(hash(xi, zi), hash(xi+1, zi), u), lerp(hash(xi, zi+1), hash(xi+1, zi+1), u), v) * 2 - 1;
+}
+const fbm = (x, z) => vnoise(x*.08, z*.08)*.6 + vnoise(x*.21, z*.21)*.28 + vnoise(x*.6, z*.6)*.12;
+function farSide(x){
+  if (x < 18.6) return lerp(.85, .6, clamp((x - 17.4) / 1.2, 0, 1));
+  if (x < 21.5) return .6;
+  if (x < 27.5) return .6 - 1.35 * Math.sin(Math.PI * (x - 21.5) / 6);           // river channel
+  return .6 + .14 * (x - 27.5) + 3.5 * sm(x, 40, 58);                           // oil-palm estate rising
+}
+const PROFILE = [[-16,12.2],[-11,12],[-8,11.6],[-1.2,6.6],[1.2,6.3],[8,1.6],[10.2,1.25],[10.9,.85],[17.4,.85]];
+function profileAt(x){
+  if (x <= -16) return 12.2 + (-16 - x) * .42;
+  if (x >= 17.4) return farSide(x);
+  for (let i = 1; i < PROFILE.length; i++){ const [x1,y1] = PROFILE[i], [x0,y0] = PROFILE[i-1]; if (x <= x1) return y0 + (y1-y0)*(x-x0)/(x1-x0); }
+  return .85;
+}
+const smoothProfile = x => (profileAt(x - .35) + 2*profileAt(x) + profileAt(x + .35)) / 4;
+function natProfile(x){
+  if (x >= 10.9) return smoothProfile(x);
+  const t = clamp((10.9 - x) / 34, 0, 1);
+  return .85 + 18 * t*t*(3-2*t) + (x < -23.1 ? (-23.1 - x) * .3 : 0);
+}
+const shiftAt = z => .45 * Math.sin(z * .21);
+const xsOf = (x, z) => x + shiftAt(z) * (1 - sm(x, 6, 9.5));
+const faceX = (xs, z) => xs - shiftAt(z);
+const zBlend = z => sm(Math.abs(z), ENG_HALF, ENG_HALF + 10);
+function surfaceY(x, z){
+  const zb = zBlend(z), xs = xsOf(x, z);
+  let y = lerp(smoothProfile(xs), natProfile(x), zb);
+  if (!(x > 10.75 && x < 18.5)){
+    let amp = Math.max(lerp(.07, .75, zb), .55 * sm(-x, 15, 24));
+    if (x >= 18.5) amp = (x > 21.3 && x < 27.7) ? .04 : .05 + .35 * sm(x, 27.7, 32);
+    if (x > 9.6 && x < 10.75) amp *= .2;
+    y += fbm(x, z) * amp;
+  }
+  return y;
+}
+const onSurface = (x, z, dy = 0) => new THREE.Vector3(x, surfaceY(x, z) + dy, z);
+const SLIP = (() => {   // representative circular slip surface (illustrative, not an analysis)
+  const A = new THREE.Vector2(-10, smoothProfile(-10)), B = new THREE.Vector2(8.6, smoothProfile(8.6)), R = 16;
+  const M = A.clone().add(B).multiplyScalar(.5), d = B.clone().sub(A), half = d.length() / 2;
+  const n = new THREE.Vector2(-d.y, d.x).normalize(); if (n.y < 0) n.negate();
+  const Cc = M.clone().addScaledVector(n, Math.sqrt(R*R - half*half));
+  return { A, B, R, C: Cc, arcY: xs => Cc.y - Math.sqrt(Math.max(0, R*R - (xs - Cc.x)**2)) };
+})();
+function slipWeight(x, z){
+  const xs = xsOf(x, z);
+  if (xs < SLIP.A.x - .6 || xs > SLIP.B.x + .6 || Math.abs(z) > SLIP_HALF + .7) return 0;
+  return sm(xs, SLIP.A.x - .6, SLIP.A.x + .4) * (1 - sm(xs, SLIP.B.x - .4, SLIP.B.x + .6)) * (1 - sm(Math.abs(z), SLIP_HALF - 1.2, SLIP_HALF + .6));
+}
+
+/* =====================================================================
+   3. RENDERER, POST-PROCESSING, CAMERA
+   ===================================================================== */
+const root = $('scene');
+let renderer;
+try { renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' }); }
+catch (e) { $('error').style.display = 'flex'; throw e; }
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = false; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = .9;
+root.appendChild(renderer.domElement);
+const labelRenderer = new CSS2DRenderer();
+labelRenderer.domElement.style.cssText = 'position:absolute;inset:0;pointer-events:none';
+root.appendChild(labelRenderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0xb8cbd8, 55, 230);
+const camera = new THREE.PerspectiveCamera(40, 1, .1, 9000);
+camera.position.set(38, 24, 40);
+const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }));
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), .35, .45, 1.6); composer.addPass(bloom);
+composer.addPass(new OutputPass());
+// If any custom shader fails on this device, swap to plain materials instead of breaking the scene.
+let shaderFailed = false, fallbackDone = false;
+renderer.debug.onShaderError = () => { shaderFailed = true; console.warn('SmartSlope twin: an advanced shader failed on this device - using fallback materials.'); };
+// Quality: HIGH adds ground-truth ambient occlusion (GTAO) and full grass density; FAST keeps 60 fps on weak laptops.
+let quality = 'fast', aoPass = null, aoFailed = false;
+async function setQuality(q){
+  quality = q; document.querySelectorAll('[data-q]').forEach(b => b.classList.toggle('on', b.dataset.q === q));
+  if (grassInfo.mesh) grassInfo.mesh.count = q === 'high' ? grassInfo.n : Math.round(grassInfo.n * .5);
+  if (q === 'high' && !aoPass && !aoFailed){
+    try {
+      const { GTAOPass } = await import('three/addons/postprocessing/GTAOPass.js');
+      aoPass = new GTAOPass(scene, camera, Math.max(1, root.clientWidth), Math.max(1, root.clientHeight));
+      aoPass.updateGtaoMaterial?.({ radius: .6, distanceExponent: 1.3, thickness: 1.2, scale: 1.1, samples: 12 });
+      if ('blendIntensity' in aoPass) aoPass.blendIntensity = .85;
+      composer.insertPass(aoPass, 1);
+    } catch (e) { aoFailed = true; console.warn('SmartSlope twin: ambient occlusion unavailable', e); }
+  }
+  if (aoPass) aoPass.enabled = q === 'high';
+  resize();
+}
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.dampingFactor = .07; controls.target.set(2, 4, 0);
+controls.maxPolarAngle = Math.PI * .47; controls.minDistance = 4; controls.maxDistance = 120; controls.update();
+
+const std = (color, o = {}) => new THREE.MeshStandardMaterial({ color, roughness: .8, metalness: .05, ...o });
+const G = {};
+for (const g of ['ground','infra','veg','sensors','act','data','section','weather','traffic','fail','events']) { G[g] = new THREE.Group(); scene.add(G[g]); }
+const pickables = [], labels = {};
+
+/* =====================================================================
+   4. PROCEDURAL TEXTURES (no external images needed)
+   ===================================================================== */
+const maxAniso = renderer.capabilities.getMaxAnisotropy();
+function canvas(w, h = w){ const c = document.createElement('canvas'); c.width = w; c.height = h; return [c, c.getContext('2d')]; }
+function tex(c, rx = 1, ry = 1, srgb = true){ const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry); if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = maxAniso; return t; }
+function speckle(g, s, n, lo, hi, a, wmax = 2.5, hmax = 2.5){
+  for (let i = 0; i < n; i++){ const v = lo + Math.random()*(hi - lo) | 0, x = Math.random()*s, y = Math.random()*s, w = 1 + Math.random()*wmax, h = 1 + Math.random()*hmax;
+    g.fillStyle = `rgba(${v},${v},${v},${a})`; for (const [dx, dy] of [[0,0],[-s,0],[0,-s],[-s,-s]]) g.fillRect(x + dx, y + dy, w, h); }
+}
+const groundDetail = (() => { const [c, g] = canvas(512); g.fillStyle = '#eeeeee'; g.fillRect(0, 0, 512, 512); speckle(g, 512, 14000, 185, 255, .5, 1.6, 5); return tex(c, 40, 40); })();
+// ---- Procedural, seamless PBR texture generator (canvas 2D, no external images) ----
+// Every map tiles seamlessly: noise is periodic and strokes are drawn wrapped across edges.
+function makePNoise(seed){
+  return (x, y, p) => {
+    const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+    const h = (a, b) => { a = ((a % p) + p) % p; b = ((b % p) + p) % p; const s = Math.sin(a * 127.1 + b * 311.7 + seed * 74.7) * 43758.5453; return s - Math.floor(s); };
+    const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+    const a0 = h(xi, yi) + (h(xi + 1, yi) - h(xi, yi)) * u, a1 = h(xi, yi + 1) + (h(xi + 1, yi + 1) - h(xi, yi + 1)) * u;
+    return a0 + (a1 - a0) * v;
+  };
+}
+function fbmField(S, seed, period, octaves){
+  const nz = makePNoise(seed), out = new Float32Array(S * S);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++){
+    let a = 0, amp = .5, f = 1, tot = 0;
+    for (let o = 0; o < octaves; o++){ const p = period * f; a += amp * nz(x / S * p, y / S * p, p); tot += amp; amp *= .5; f *= 2; }
+    out[y * S + x] = a / tot;
+  }
+  return out;
+}
+function rng(seed){ let s = seed >>> 0 || 1; return () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296; }
+function wrapDraw(S, x, y, r, fn){ for (const dx of [0, -S, S]) for (const dy of [0, -S, S]){ const X = x + dx, Y = y + dy; if (X > -r && X < S + r && Y > -r && Y < S + r) fn(X, Y); } }
+function paintField(g, S, field, c0, c1, c2, mid = .5){
+  const img = g.createImageData(S, S), d = img.data;
+  for (let i = 0; i < S * S; i++){
+    const t = field[i]; let r, gg, b;
+    if (t < mid){ const k = t / mid; r = c0[0] + (c1[0] - c0[0]) * k; gg = c0[1] + (c1[1] - c0[1]) * k; b = c0[2] + (c1[2] - c0[2]) * k; }
+    else { const k = (t - mid) / (1 - mid); r = c1[0] + (c2[0] - c1[0]) * k; gg = c1[1] + (c2[1] - c1[1]) * k; b = c1[2] + (c2[2] - c1[2]) * k; }
+    d[i * 4] = r; d[i * 4 + 1] = gg; d[i * 4 + 2] = b; d[i * 4 + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+}
+// Normal map (OpenGL convention) from the luminance of a canvas, wrapping at edges.
+function normalFromCanvas(src, strength){
+  const S = src.width, d = src.getContext('2d').getImageData(0, 0, S, S).data, H = new Float32Array(S * S);
+  for (let i = 0; i < S * S; i++) H[i] = (d[i * 4] * .3 + d[i * 4 + 1] * .59 + d[i * 4 + 2] * .11) / 255;
+  const [c, g] = canvas(S), img = g.createImageData(S, S), o = img.data;
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++){
+    const l = H[y * S + (x - 1 + S) % S], r = H[y * S + (x + 1) % S], u = H[((y - 1 + S) % S) * S + x], dn = H[((y + 1) % S) * S + x];
+    let nx = (l - r) * strength, ny = (dn - u) * strength, nz = 1; const len = Math.hypot(nx, ny, nz); nx /= len; ny /= len; nz /= len;
+    const i = (y * S + x) * 4; o[i] = (nx * .5 + .5) * 255; o[i + 1] = (ny * .5 + .5) * 255; o[i + 2] = (nz * .5 + .5) * 255; o[i + 3] = 255;
+  }
+  g.putImageData(img, 0, 0); return c;
+}
+function genGrass(S = 512){
+  const [c, g] = canvas(S), base = fbmField(S, 3, 4, 5), dry = fbmField(S, 9, 3, 3);
+  for (let i = 0; i < base.length; i++) base[i] = Math.min(1, Math.max(0, base[i] * .8 + (dry[i] > .58 ? (dry[i] - .58) * 1.6 : 0)));
+  paintField(g, S, base, [38, 68, 24], [74, 112, 38], [150, 152, 74], .55);
+  const R = rng(11);
+  for (let i = 0; i < 260; i++){ const x = R() * S, y = R() * S, r = 1 + R() * 3; g.fillStyle = `rgba(${90 + R() * 30 | 0},${70 + R() * 20 | 0},${45 + R() * 15 | 0},.55)`; wrapDraw(S, x, y, r, (X, Y) => { g.beginPath(); g.arc(X, Y, r, 0, 7); g.fill(); }); }
+  g.lineCap = 'round';
+  for (let i = 0; i < 16000; i++){
+    const x = R() * S, y = R() * S, a = -Math.PI / 2 + (R() - .5) * 1.6, L = 4 + R() * 9, light = R();
+    const col = light > .82 ? [150 + R() * 50, 170 + R() * 40, 80 + R() * 30] : light < .25 ? [25 + R() * 20, 50 + R() * 20, 18 + R() * 10] : [60 + R() * 50, 100 + R() * 50, 30 + R() * 25];
+    g.strokeStyle = `rgba(${col[0] | 0},${col[1] | 0},${col[2] | 0},${.55 + R() * .4})`; g.lineWidth = .7 + R() * 1.1;
+    const ex = Math.cos(a) * L, ey = Math.sin(a) * L, bend = (R() - .5) * 4;
+    wrapDraw(S, x, y, L + 4, (X, Y) => { g.beginPath(); g.moveTo(X, Y); g.quadraticCurveTo(X + ex * .5 + bend, Y + ey * .5, X + ex, Y + ey); g.stroke(); });
+  }
+  return c;
+}
+function genSoil(S = 512){
+  const [c, g] = canvas(S), f = fbmField(S, 21, 5, 5);
+  paintField(g, S, f, [72, 52, 36], [112, 84, 58], [150, 118, 84], .5);
+  const R = rng(23);
+  g.strokeStyle = 'rgba(40,28,18,.55)'; g.lineWidth = 1.1;
+  for (let i = 0; i < 22; i++){ let x = R() * S, y = R() * S; const pts = [[x, y]]; for (let k = 0; k < 7; k++){ x += (R() - .5) * 30; y += (R() - .5) * 30; pts.push([x, y]); }
+    wrapDraw(S, pts[0][0], pts[0][1], 120, (X, Y) => { const dx = X - pts[0][0], dy = Y - pts[0][1]; g.beginPath(); g.moveTo(pts[0][0] + dx, pts[0][1] + dy); for (const [px, py] of pts) g.lineTo(px + dx, py + dy); g.stroke(); }); }
+  for (let i = 0; i < 1400; i++){
+    const x = R() * S, y = R() * S, rx = .8 + R() * R() * 6, ry = rx * (.6 + R() * .5), rot = R() * 3.14, v = 110 + R() * 90;
+    wrapDraw(S, x, y, rx + 2, (X, Y) => {
+      g.fillStyle = 'rgba(30,22,15,.45)'; g.beginPath(); g.ellipse(X + 1, Y + 1.2, rx, ry, rot, 0, 7); g.fill();
+      g.fillStyle = `rgb(${v | 0},${v * .86 | 0},${v * .72 | 0})`; g.beginPath(); g.ellipse(X, Y, rx, ry, rot, 0, 7); g.fill();
+      g.fillStyle = 'rgba(255,245,225,.25)'; g.beginPath(); g.ellipse(X - rx * .25, Y - ry * .3, rx * .45, ry * .35, rot, 0, 7); g.fill();
+    });
+  }
+  return c;
+}
+function genGravel(S = 512){
+  const [c, g] = canvas(S), f = fbmField(S, 31, 6, 4);
+  paintField(g, S, f, [88, 86, 80], [118, 115, 108], [148, 144, 136], .5);
+  const R = rng(37);
+  for (let i = 0; i < 2600; i++){
+    const x = R() * S, y = R() * S, rx = 1.5 + R() * 5, ry = rx * (.55 + R() * .45), rot = R() * 3.14, v = 95 + R() * 110, warm = R() * 18;
+    wrapDraw(S, x, y, rx + 2, (X, Y) => {
+      g.fillStyle = 'rgba(25,25,25,.5)'; g.beginPath(); g.ellipse(X + 1, Y + 1.3, rx, ry, rot, 0, 7); g.fill();
+      g.fillStyle = `rgb(${v + warm | 0},${v + warm * .6 | 0},${v | 0})`; g.beginPath(); g.ellipse(X, Y, rx, ry, rot, 0, 7); g.fill();
+      g.fillStyle = 'rgba(255,255,255,.22)'; g.beginPath(); g.ellipse(X - rx * .3, Y - ry * .3, rx * .4, ry * .35, rot, 0, 7); g.fill();
+    });
+  }
+  return c;
+}
+function genLitter(S = 512){
+  const [c, g] = canvas(S), f = fbmField(S, 41, 4, 5);
+  paintField(g, S, f, [34, 26, 18], [62, 46, 30], [88, 72, 44], .5);
+  const R = rng(43);
+  for (let i = 0; i < 3200; i++){
+    const x = R() * S, y = R() * S, L = 3 + R() * 7, W = L * (.35 + R() * .2), rot = R() * 6.28, k = R();
+    const col = k < .45 ? [110 + R() * 60, 70 + R() * 30, 30 + R() * 15] : k < .75 ? [70 + R() * 30, 50 + R() * 20, 25 + R() * 10] : [50 + R() * 30, 80 + R() * 40, 30 + R() * 15];
+    wrapDraw(S, x, y, L + 2, (X, Y) => {
+      g.fillStyle = 'rgba(15,10,6,.45)'; g.beginPath(); g.ellipse(X + .8, Y + 1, L, W, rot, 0, 7); g.fill();
+      g.fillStyle = `rgb(${col[0] | 0},${col[1] | 0},${col[2] | 0})`; g.beginPath(); g.ellipse(X, Y, L, W, rot, 0, 7); g.fill();
+      g.strokeStyle = 'rgba(30,20,10,.5)'; g.lineWidth = .5; g.beginPath(); g.moveTo(X - Math.cos(rot) * L, Y - Math.sin(rot) * L); g.lineTo(X + Math.cos(rot) * L, Y + Math.sin(rot) * L); g.stroke();
+    });
+  }
+  g.lineCap = 'round';
+  for (let i = 0; i < 160; i++){ const x = R() * S, y = R() * S, a = R() * 6.28, L = 10 + R() * 30; g.strokeStyle = `rgba(${60 + R() * 30 | 0},${42 + R() * 20 | 0},${25 | 0},.85)`; g.lineWidth = 1 + R() * 1.5;
+    wrapDraw(S, x, y, L, (X, Y) => { g.beginPath(); g.moveTo(X, Y); g.lineTo(X + Math.cos(a) * L, Y + Math.sin(a) * L); g.stroke(); }); }
+  return c;
+}
+// Road: u across the 5.6 m carriageway, v along it (one tile = 4 m). Wheel-path polish, lane-centre oil, repairs, cracks.
+function genRoad(W = 512, H = 368){
+  const [c, g] = canvas(W, H);
+  g.fillStyle = '#4c4f54'; g.fillRect(0, 0, W, H);
+  const R = rng(53);
+  for (let i = 0; i < 52000; i++){ const v = 25 + R() * 125 | 0, x = R() * W, y = R() * H, s = .6 + R() * 1.8; g.fillStyle = `rgba(${v},${v},${v + 4},${.35 + R() * .45})`; g.fillRect(x, y, s, s); }
+  const band = (u, w, col) => { const gr = g.createLinearGradient((u - w) * W, 0, (u + w) * W, 0); gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(.5, col); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect((u - w) * W, 0, 2 * w * W, H); };
+  for (const u of [.134, .366, .634, .866]) band(u, .045, 'rgba(30,32,35,.22)');
+  for (const u of [.25, .75]) band(u, .04, 'rgba(18,18,20,.2)');
+  const wrapV = (fn) => { for (const dy of [0, -H, H]) fn(dy); };
+  g.strokeStyle = 'rgba(12,12,14,.55)'; g.lineWidth = 1;
+  for (let i = 0; i < 6; i++){ let x = R() * W, y = R() * H; const pts = [[x, y]]; for (let k = 0; k < 8; k++){ x += (R() - .5) * 22; y += R() * 18; pts.push([x, y]); }
+    wrapV(dy => { g.beginPath(); g.moveTo(pts[0][0], pts[0][1] + dy); for (const [px, py] of pts) g.lineTo(px, py + dy); g.stroke(); }); }
+  return c;
+}
+function genConcrete(S = 256){
+  const [c, g] = canvas(S), f = fbmField(S, 61, 4, 5);
+  paintField(g, S, f, [150, 146, 136], [190, 186, 176], [214, 210, 200], .5);
+  const R = rng(67);
+  for (let i = 0; i < 4200; i++){ const v = 100 + R() * 120 | 0; g.fillStyle = `rgba(${v},${v},${v - 6},.5)`; const x = R() * S, y = R() * S; g.fillRect(x, y, 1 + R() * 1.5, 1 + R() * 1.5); }
+  g.filter = 'blur(2px)';
+  for (let i = 0; i < 7; i++){ const x = R() * S, y = R() * S, h = 40 + R() * 90, w = 2 + R() * 5;
+    wrapDraw(S, x, y, h + 10, (X, Y) => { const gr = g.createLinearGradient(0, Y, 0, Y + h); gr.addColorStop(0, 'rgba(80,72,58,.16)'); gr.addColorStop(1, 'rgba(80,72,58,0)'); g.fillStyle = gr; g.fillRect(X, Y, w, h); }); }
+  g.filter = 'none';
+  return c;
+}
+function genClouds(S = 512){
+  const [c, g] = canvas(S), f = fbmField(S, 71, 3, 6), img = g.createImageData(S, S), d = img.data;
+  for (let i = 0; i < S * S; i++){ const t = Math.min(1, Math.max(0, (f[i] - .46) / .26)); const a = t * t * (3 - 2 * t); const shade = 235 - (1 - f[i]) * 60;
+    d[i * 4] = shade; d[i * 4 + 1] = shade; d[i * 4 + 2] = shade + 8; d[i * 4 + 3] = a * 255; }
+  g.putImageData(img, 0, 0); return c;
+}
+
+// Generate all maps once (about 1 s). Repeat for splat maps is applied in the terrain shader.
+const TEX = (() => {
+  const grassC = genGrass(), soilC = genSoil(), gravelC = genGravel(), litterC = genLitter(), roadC = genRoad(), concC = genConcrete(), cloudC = genClouds();
+  return { grass: tex(grassC), soil: tex(soilC), gravel: tex(gravelC), litter: tex(litterC),
+    grassN: tex(normalFromCanvas(grassC, 6), 1, 1, false), soilN: tex(normalFromCanvas(soilC, 5), 1, 1, false),
+    road: tex(roadC, 1, 30), roadN: tex(normalFromCanvas(roadC, 4), 1, 30, false),
+    conc: tex(concC, 1, 1), concN: tex(normalFromCanvas(concC, 3), 1, 1, false), clouds: tex(cloudC, 3, 3) };
+})();
+const asphaltTex = TEX.road, concreteTex = TEX.conc;
+const stripeTex = (() => { const [c, g] = canvas(256, 32); for (let i = -2; i < 10; i++){ g.fillStyle = i % 2 ? '#f4f4f4' : '#e11d2e'; g.beginPath(); g.moveTo(i*32, 0); g.lineTo(i*32+32, 0); g.lineTo(i*32+16, 32); g.lineTo(i*32-16, 32); g.fill(); } const t = tex(c); t.wrapS = THREE.ClampToEdgeWrapping; return t; })();
+const rainPlateTex = (() => { const [c, g] = canvas(128); g.fillStyle = '#123b2a'; g.fillRect(0, 0, 128, 128); g.strokeStyle = '#d4a24c'; g.lineWidth = 4;
+  for (let i = 0; i < 7; i++){ const y = 10 + i*16; g.beginPath(); g.moveTo(i % 2 ? 118 : 10, y); g.lineTo(i % 2 ? 10 : 118, y); g.lineTo(i % 2 ? 10 : 118, y + 16); g.stroke(); } return tex(c); })();
+const solarTex = (() => { const [c, g] = canvas(128); g.fillStyle = '#16264d'; g.fillRect(0, 0, 128, 128); g.strokeStyle = '#9fb3d9'; g.lineWidth = 1.2; for (let i = 0; i <= 128; i += 21.3){ g.beginPath(); g.moveTo(i, 0); g.lineTo(i, 128); g.stroke(); g.beginPath(); g.moveTo(0, i); g.lineTo(128, i); g.stroke(); } return tex(c); })();
+const pcbTex = (() => { const [c, g] = canvas(128); g.fillStyle = '#1f5f3a'; g.fillRect(0, 0, 128, 128); g.fillStyle = '#111'; g.fillRect(36, 30, 56, 40); g.fillStyle = '#c0c4c8'; g.fillRect(40, 34, 48, 32);
+  g.fillStyle = '#e8c15a'; for (let i = 0; i < 15; i++){ g.fillRect(6, 8 + i*8, 6, 4); g.fillRect(116, 8 + i*8, 6, 4); } g.fillStyle = '#fff'; g.font = 'bold 11px system-ui'; g.fillText('ESP32-C6', 38, 92); return tex(c); })();
+const signTex = (() => { const [c, g] = canvas(256); g.translate(128, 128); g.rotate(Math.PI/4); g.fillStyle = '#111'; g.fillRect(-88, -88, 176, 176); g.fillStyle = '#f6c90e'; g.fillRect(-80, -80, 160, 160);
+  g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = '#111'; g.textAlign = 'center'; g.font = '900 30px system-ui'; g.fillText('AWAS', 128, 112); g.font = '800 19px system-ui'; g.fillText('TANAH', 128, 140); g.fillText('RUNTUH', 128, 162); return tex(c); })();
+const waterNormal = (() => { const s = 256, [c, g] = canvas(s), img = g.createImageData(s, s);
+  const h = (x, y) => Math.sin(2*Math.PI*(x*3 + y)/s) + .6*Math.sin(2*Math.PI*(x - y*2)/s*2) + .4*Math.sin(2*Math.PI*(x*5 + y*4)/s);
+  for (let y = 0; y < s; y++) for (let x = 0; x < s; x++){ const dx = h(x+1, y) - h(x-1, y), dy = h(x, y+1) - h(x, y-1); const n = new THREE.Vector3(-dx*6, -dy*6, 1).normalize(); const i = (y*s + x)*4;
+    img.data[i] = (n.x*.5+.5)*255; img.data[i+1] = (n.y*.5+.5)*255; img.data[i+2] = (n.z*.5+.5)*255; img.data[i+3] = 255; }
+  g.putImageData(img, 0, 0); return tex(c, 4, 30, false); })();
+function cardTex(title, sub, color){
+  const [c, g] = canvas(512, 160); g.fillStyle = 'rgba(12,22,34,.88)'; g.beginPath(); g.roundRect(4, 4, 504, 152, 28); g.fill();
+  g.strokeStyle = color; g.lineWidth = 5; g.stroke(); g.fillStyle = color; g.beginPath(); g.arc(70, 80, 34, 0, Math.PI*2); g.fill();
+  g.fillStyle = '#fff'; g.font = '800 46px system-ui'; g.fillText(title, 124, 76); g.fillStyle = '#b9c8d6'; g.font = '500 28px system-ui'; g.fillText(sub, 124, 118);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+
+/* =====================================================================
+   5. SKY, SUN, ENVIRONMENT LIGHTING (day / dusk / night, rain overcast)
+   ===================================================================== */
+const sky = new Sky(); sky.scale.setScalar(6000); scene.add(sky);
+const envScene = new THREE.Scene(), envSky = new Sky(); envSky.scale.setScalar(1000); envScene.add(envSky);
+const pmrem = new THREE.PMREMGenerator(renderer); let envRT = null;
+const sun = new THREE.DirectionalLight(0xfff2de, 3); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -48, right: 48, top: 48, bottom: -48, near: 1, far: 260 }); sun.shadow.bias = -.0004; sun.shadow.normalBias = .03;
+scene.add(sun, sun.target);
+const hemi = new THREE.HemisphereLight(0xcfe3ff, 0x34402c, 1); scene.add(hemi);
+// Cloud layer: tiling procedural clouds with a soft radial fade towards the horizon.
+const cloudMat = new THREE.MeshBasicMaterial({ map: TEX.clouds, transparent: true, depthWrite: false, fog: false, side: THREE.DoubleSide, vertexColors: true, opacity: .55 });
+const clouds = (() => { const geo = new THREE.PlaneGeometry(7000, 7000, 24, 24); geo.rotateX(-Math.PI / 2); const p = geo.getAttribute('position'), col = new Float32Array(p.count * 4);
+  for (let i = 0; i < p.count; i++){ const r = Math.hypot(p.getX(i), p.getZ(i)); col.set([1, 1, 1, 1 - sm(r, 900, 3300)], i * 4); }
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 4)); const m = new THREE.Mesh(geo, cloudMat); m.position.y = 480; m.renderOrder = -1; return m; })();
+scene.add(clouds);
+const ENV = {
+  day:   { el: 40, az: 140, sun: 3.0, color: 0xfff2de, hemi: 1.0, turb: 3.5, ray: 1.1, fog: 0xbfd0dc, exp: .85, env: 1, bloom: .3, night: false },
+  dusk:  { el: 6,  az: 255, sun: 1.7, color: 0xffb27a, hemi: .55, turb: 7,   ray: 2.8, fog: 0xc99577, exp: .9,  env: .6, bloom: .55, night: false },
+  night: { el: -10, az: 255, sun: .35, color: 0x9fb6ff, hemi: .16, turb: 2,  ray: .3,  fog: 0x0c1522, exp: 1.15, env: .12, bloom: .95, night: true },
+};
+let todMode = 'day', todKey = 'day', isNight = false, weatherK = 0, lastEnvSig = '';
+function resolveTod(){ if (todMode !== 'auto') return todMode; const h = new Date().getHours() + new Date().getMinutes()/60; return h >= 7 && h < 18.3 ? 'day' : h >= 18.3 && h < 19.6 ? 'dusk' : 'night'; }
+function applyEnvironment(){
+  todKey = resolveTod(); const E = ENV[todKey], r = weatherK, sig = `${todKey}|${Math.round(r*10)}`;
+  if (sig === lastEnvSig) return; lastEnvSig = sig; isNight = E.night;
+  const sunDir = new THREE.Vector3().setFromSphericalCoords(1, d2r(90 - E.el), d2r(E.az));
+  for (const s of [sky, envSky]){ const u = s.material.uniforms; u.turbidity.value = E.turb + 9*r; u.rayleigh.value = E.ray * (1 - .5*r); u.mieCoefficient.value = .005 + .02*r; u.mieDirectionalG.value = .8; u.sunPosition.value.copy(sunDir); }
+  const lightDir = E.night ? new THREE.Vector3().setFromSphericalCoords(1, d2r(50), d2r(E.az + 180)) : sunDir;
+  sun.position.copy(lightDir).multiplyScalar(110).add(new THREE.Vector3(2, 0, 0)); sun.target.position.set(2, 0, 0);
+  sun.color.setHex(E.color); sun.intensity = E.sun * (1 - .7*r);
+  hemi.intensity = E.hemi * (1 - .25*r); hemi.color.setHex(E.night ? 0x5a6f99 : 0xcfe3ff).lerp(new THREE.Color(0x9aa3ad), .5*r);
+  const fogC = new THREE.Color(E.fog).lerp(new THREE.Color(E.night ? 0x0d141c : 0x8f9aa4), .65*r);
+  scene.fog.color.copy(fogC); scene.fog.near = 55 - 25*r; scene.fog.far = 230 - 110*r; scene.background = fogC;
+  cloudMat.color.setHex(todKey === 'night' ? 0x2a3442 : todKey === 'dusk' ? 0xffc6a2 : 0xffffff).lerp(new THREE.Color(E.night ? 0x1a2028 : 0x9aa3ad), .6 * r);
+  cloudMat.opacity = (E.night ? .35 : .5) + .45 * r;
+  renderer.toneMappingExposure = E.exp; bloom.strength = E.bloom;
+  if (envRT) envRT.dispose(); envRT = pmrem.fromScene(envScene, 0, 1, 3000); scene.environment = envRT.texture;
+  scene.environmentIntensity = E.env * (1 - .35*r);
+  sky.visible = true;
+  document.querySelectorAll('[data-tod]').forEach(b => b.classList.toggle('on', b.dataset.tod === todMode));
+}
+
+/* =====================================================================
+   6. TERRAIN (detailed site + far landscape) with zone colouring
+   ===================================================================== */
+const terrainGeo = new THREE.PlaneGeometry(120, 120, 300, 300); terrainGeo.rotateX(-Math.PI / 2);
+const tPos = terrainGeo.getAttribute('position'), N = tPos.count;
+const baseY = new Float32Array(N), baseCol = new Float32Array(N*3), tintCol = new Float32Array(N*3), baseSplat = new Float32Array(N*4);
+const COL = { turf: new THREE.Color(0x5f9b3a), crest: new THREE.Color(0x6aa344), berm: new THREE.Color(0x87a35a), wet: new THREE.Color(0x3c4a24),
+  forest: new THREE.Color(0x2c4f22), forest2: new THREE.Color(0x40692b), shoulder: new THREE.Color(0x7a776d), verge: new THREE.Color(0x7aa24a),
+  mud: new THREE.Color(0x4b3b2b), bank: new THREE.Color(0x6f6a45), estate: new THREE.Color(0x5a7a33), path: new THREE.Color(0x8b7657), scar: new THREE.Color(0x7b5536) };
+const faceIdx = [], slipIdx = [];
+{
+  const c = new THREE.Color(), e = new THREE.Color(), n = new THREE.Color();
+  for (let i = 0; i < N; i++){
+    const x = tPos.getX(i), z = tPos.getZ(i), y = surfaceY(x, z); tPos.setY(i, y); baseY[i] = y;
+    const zb = zBlend(z), xs = xsOf(x, z);
+    if (x > 10.75 && x < 18.5) c.copy(COL.shoulder);
+    else if (x >= 18.5 && x < 21.3) c.copy(COL.verge);
+    else if (x >= 21.3 && x < 27.7) c.copy(COL.bank).lerp(COL.mud, clamp((.6 - y) / 1.2, 0, 1));
+    else if (x >= 27.7) { const row = Math.abs(((x - 30) % 4.6 + 4.6) % 4.6 - 2.3) > 1.75; c.copy(row ? COL.path : COL.estate); }
+    else {
+      e.copy(xs < -8.3 ? COL.crest : Math.abs(xs) < 1.4 ? COL.berm : COL.turf);
+      n.copy(COL.forest).lerp(COL.forest2, .5 + .5 * vnoise(x * .15, z * .15));
+      const w = Math.max(zb, sm(-xs, 15, 19)); c.copy(e).lerp(n, w);
+      if (w < .9 && xs > -8.6 && xs < 9.7) faceIdx.push(i);
+    }
+    c.multiplyScalar(.86 + .2 * vnoise(x * .7, z * .7));
+    baseCol.set([c.r, c.g, c.b], i*3);
+    // Material weights: grass, bare soil, gravel, forest litter (+ a near-white tint for macro variation)
+    let gr = 0, so = 0, gv = 0, li = 0, tint = 1;
+    if (x > 10.75 && x < 18.5) gv = 1;
+    else if (x >= 18.5 && x < 21.3) { gr = .85; so = .15; }
+    else if (x >= 21.3 && x < 27.7) { const bank = clamp((y - .2) / .5, 0, 1); gr = bank * .7; so = 1 - bank * .7; tint = .82; }
+    else if (x >= 27.7) { const row = Math.abs(((x - 30) % 4.6 + 4.6) % 4.6 - 2.3) > 1.75; if (row) { so = .7; li = .3; } else { gr = .5; li = .5; } }
+    else {
+      const w = Math.max(zb, sm(-xs, 15, 19));
+      const bare = sm(vnoise(x * .35 + 7, z * .35), .55, .85) * .55;
+      const rill = (xs > -8 && xs < 8 && Math.abs(xs) > 1.4) ? sm(Math.abs(Math.sin(z * 2.1 + vnoise(x * .3, z * .3) * 2)), .965, .995) * .6 : 0;
+      const es = Math.max(bare, rill);
+      gr = lerp(1 - es, .25, w); so = lerp(es, .05, w); li = lerp(0, .7, w); tint = lerp(1, .82, w);
+    }
+    const mv = .9 + .18 * vnoise(x * .23 + 3, z * .23);
+    tintCol.set([tint * mv, tint * mv * (1 + .04 * vnoise(x * .11, z * .11)), tint * mv], i*3);
+    baseSplat.set([gr, so, gv, li], i*4);
+    if (slipWeight(x, z) > 0) slipIdx.push(i);
+  }
+  terrainGeo.setAttribute('color', new THREE.BufferAttribute(tintCol.slice(), 3));
+  terrainGeo.setAttribute('splat', new THREE.BufferAttribute(baseSplat.slice(), 4));
+  terrainGeo.computeVertexNormals();
+}
+// Splat terrain shader: blends four textures in world space with two scales (hides tiling),
+// perturbs the normal with procedural normal maps and darkens / smooths the ground when wet.
+const splatU = { tGrass: { value: TEX.grass }, tSoil: { value: TEX.soil }, tGravel: { value: TEX.gravel }, tLitter: { value: TEX.litter },
+  nGrass: { value: TEX.grassN }, nSoil: { value: TEX.soilN }, uWet: { value: 0 }, uBright: { value: 1.3 } };
+const terrainSplatMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .95, metalness: 0 });
+terrainSplatMat.onBeforeCompile = sh => {
+  Object.assign(sh.uniforms, splatU);
+  sh.vertexShader = 'attribute vec4 splat;\nvarying vec4 vSplat;\nvarying vec3 vWPos;\nvarying vec3 vWNorm;\n' + sh.vertexShader
+    .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\n  vWNorm = normalize(mat3(modelMatrix) * objectNormal);')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\n  vSplat = splat;\n  vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+  sh.fragmentShader = `uniform sampler2D tGrass, tSoil, tGravel, tLitter, nGrass, nSoil;
+uniform float uWet; uniform float uBright;
+varying vec4 vSplat; varying vec3 vWPos; varying vec3 vWNorm;
+vec3 twoScale(sampler2D t, vec2 p){ return mix(texture2D(t, p * 0.33).rgb, texture2D(t, p * 0.071 + vec2(0.31, 0.17)).rgb, 0.4); }
+` + sh.fragmentShader
+    .replace('#include <map_fragment>', `
+  vec4 sw = max(vSplat, vec4(0.0)); sw /= max(sw.x + sw.y + sw.z + sw.w, 1e-4);
+  vec2 wp = vWPos.xz;
+  vec3 alb = twoScale(tGrass, wp) * sw.x + twoScale(tSoil, wp) * sw.y + twoScale(tGravel, wp) * sw.z + twoScale(tLitter, wp) * sw.w;
+  float wetK = uWet * (0.55 * sw.x + 0.95 * sw.y + 0.6 * sw.z + 0.75 * sw.w);
+  alb *= uBright * (1.0 - 0.38 * wetK);
+  diffuseColor.rgb *= alb;`)
+    .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor = clamp(roughnessFactor - 0.5 * wetK, 0.3, 1.0);')
+    .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+  {
+    vec3 ng = texture2D(nGrass, wp * 0.33).xyz * 2.0 - 1.0;
+    vec3 ns = texture2D(nSoil, wp * 0.33).xyz * 2.0 - 1.0;
+    vec3 ts = normalize(mix(ng, ns, clamp(sw.y + sw.z + sw.w, 0.0, 1.0)) * vec3(0.85, 0.85, 1.0));
+    vec3 Nw = normalize(vWNorm); vec3 Tw = normalize(vec3(1.0, 0.0, 0.0) - Nw * Nw.x); vec3 Bw = cross(Tw, Nw);
+    vec3 nw = normalize(Tw * ts.x + Bw * ts.y + Nw * ts.z);
+    normal = normalize((viewMatrix * vec4(nw, 0.0)).xyz);
+  }`);
+};
+terrainSplatMat.customProgramCacheKey = () => 'smartslope-splat-v1';
+const terrainBasicMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: groundDetail, roughness: .95, metalness: 0 });
+let terrainMode = 'splat', terrainMat = terrainSplatMat;
+const terrain = new THREE.Mesh(terrainGeo, terrainMat); terrain.receiveShadow = true; G.ground.add(terrain);
+function useBasicTerrain(){
+  if (terrainMode === 'basic') return; terrainMode = 'basic'; terrain.material = terrainMat = terrainBasicMat;
+  const col = terrainGeo.getAttribute('color'); col.array.set(baseCol); col.needsUpdate = true; lastHeat = '';
+}
+// Translucent risk-zone overlay draped on the slip footprint (independent of the terrain shader).
+const riskOverlayMat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, color: C.warn });
+const riskOverlay = (() => {
+  const x0 = SLIP.A.x - 1.5, x1 = SLIP.B.x + 1.5, gz = SLIP_HALF + 1.5, geo = new THREE.PlaneGeometry(x1 - x0, 2 * gz, 90, 40);
+  geo.rotateX(-Math.PI / 2); geo.translate((x0 + x1) / 2, 0, 0);
+  const p = geo.getAttribute('position'), col = new Float32Array(p.count * 4);
+  for (let i = 0; i < p.count; i++){ const x = p.getX(i), z = p.getZ(i), w = slipWeight(x, z); p.setY(i, surfaceY(x, z) + .07); col.set([1, 1, 1, .34 * w], i * 4); }
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 4)); return new THREE.Mesh(geo, riskOverlayMat);
+})();
+G.ground.add(riskOverlay);
+const tmpC = new THREE.Color();
+function recolorTerrain(wet, heatColor, scar){
+  splatU.uWet.value = wet;
+  if (heatColor) riskOverlayMat.color.copy(heatColor);
+  riskOverlay.visible = !!heatColor && !(scar > 0);
+  if (terrainMode === 'splat'){
+    const sp = terrainGeo.getAttribute('splat');
+    for (const i of slipIdx){ const w = scar > 0 ? slipWeight(tPos.getX(i), tPos.getZ(i)) * Math.min(1, scar * 1.6) : 0, o = i * 4;
+      sp.setXYZW(i, baseSplat[o] * (1 - w), Math.max(baseSplat[o + 1], w), baseSplat[o + 2] * (1 - w), baseSplat[o + 3] * (1 - w)); }
+    sp.needsUpdate = true; return;
+  }
+  const col = terrainGeo.getAttribute('color');
+  for (const i of faceIdx){
+    const x = tPos.getX(i), z = tPos.getZ(i);
+    tmpC.setRGB(baseCol[i*3], baseCol[i*3+1], baseCol[i*3+2]).lerp(COL.wet, wet * .5);
+    const w = slipWeight(x, z);
+    if (scar > 0 && w > 0) tmpC.lerp(COL.scar, Math.min(1, scar * 1.6) * w);
+    col.setXYZ(i, tmpC.r, tmpC.g, tmpC.b);
+  }
+  col.needsUpdate = true;
+}
+// Far landscape ring – continues the site edges into distant forested hills.
+{
+  const geo = new THREE.PlaneGeometry(2200, 2200, 150, 150); geo.rotateX(-Math.PI / 2);
+  const p = geo.getAttribute('position'), cols = new Float32Array(p.count * 3), c = new THREE.Color();
+  for (let i = 0; i < p.count; i++){
+    const x = p.getX(i), z = p.getZ(i), cx = clamp(x, -60, 60), cz = clamp(z, -60, 60), d = Math.hypot(x - cx, z - cz);
+    let y;
+    if (d === 0) y = surfaceY(x, z) - 2.5;
+    else {
+      const edge = surfaceY(cx, cz), corridor = 1 - sm(Math.abs(x - 19), 9, 30);
+      const hills = edge * .7 + 10 * (vnoise(x * .02, z * .02) * .5 + .5) + 70 * sm(d, 120, 700) * (.6 + .4 * vnoise(x * .004, z * .004));
+      y = lerp(edge, hills, sm(d, 0, 140) * (1 - corridor * .85)) - .3;
+    }
+    p.setY(i, y);
+    c.setHex(0x2f5226).lerp(new THREE.Color(0x3d6a2c), .5 + .5 * vnoise(x * .03, z * .03));
+    if (Math.abs(x - 19) < 9 && d > 0) c.lerp(new THREE.Color(0x5a7a33), .5);
+    cols.set([c.r, c.g, c.b], i*3);
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(cols, 3)); geo.computeVertexNormals();
+  const far = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 })); far.receiveShadow = true; G.ground.add(far);
+}
+
+/* =====================================================================
+   7. CROSS-SECTION (strata) + ILLUSTRATIVE SLIP SURFACE + CRACK
+   ===================================================================== */
+const STRATA = [ { d0: 0, d1: .8, color: 0x6b4f36 }, { d0: .8, d1: 4.5, color: 0xa2683f }, { d0: 4.5, d1: 8, color: 0x8a7f72 }, { d0: 8, d1: null, color: 0x4b535e } ];
+function makeStrip(points, topFn, botFn, material, zOff = 0){
+  const n = points.length, pos = new Float32Array(n * 6), idx = [];
+  for (let i = 0; i < n - 1; i++){ const a = 2*i; idx.push(a, a+1, a+2, a+1, a+3, a+2); }
+  for (let i = 0; i < n; i++){ const p = points[i], s = surfaceY(p.x, p.z); pos.set([p.x, Math.max(BASE, topFn(s)), p.z + zOff, p.x, Math.max(BASE, botFn(s)), p.z + zOff], i*6); }
+  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); geo.setIndex(idx); geo.computeVertexNormals();
+  return new THREE.Mesh(geo, material);
+}
+const SECTION_PTS = line(481, t => ({ x: -60 + 120*t, z: 0 }));
+for (const L of STRATA) G.section.add(makeStrip(SECTION_PTS, s => s - L.d0, s => L.d1 == null ? BASE : s - L.d1, std(L.color, { side: THREE.DoubleSide, roughness: .95 }), -.03));
+const slipMat = new THREE.MeshBasicMaterial({ color: C.warn });
+const slipTube = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(line(80, t => { const xs = lerp(SLIP.A.x, SLIP.B.x, t); return new THREE.Vector3(xs, SLIP.arcY(xs), -.005); })), 120, .12, 8), slipMat);
+G.section.add(slipTube); G.section.visible = false;
+const footPts = [];
+for (let t = 0; t <= 1; t += .02) footPts.push([lerp(SLIP.A.x, SLIP.B.x, t), -SLIP_HALF]);
+for (let t = 0; t <= 1; t += .05) footPts.push([SLIP.B.x, lerp(-SLIP_HALF, SLIP_HALF, t)]);
+for (let t = 0; t <= 1; t += .02) footPts.push([lerp(SLIP.B.x, SLIP.A.x, t), SLIP_HALF]);
+for (let t = 0; t <= 1; t += .05) footPts.push([SLIP.A.x, lerp(SLIP_HALF, -SLIP_HALF, t)]);
+const footMat = new THREE.LineDashedMaterial({ color: C.warn, dashSize: .5, gapSize: .3, transparent: true, opacity: .9 });
+const footprint = new THREE.Line(new THREE.BufferGeometry().setFromPoints(footPts.map(([xs, z]) => onSurface(faceX(xs, z), z, .12))), footMat);
+footprint.computeLineDistances(); G.ground.add(footprint);
+const crackPts = line(40, t => { const z = lerp(-5.2, 5.2, t); return onSurface(faceX(SLIP.A.x, z) + .18 * Math.sin(z * 3.1), z, .03); });
+const crack = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(crackPts), 90, .07, 5), std(0x140f0a, { roughness: 1 }));
+G.ground.add(crack);
+
+/* =====================================================================
+   8. CIVIL INFRASTRUCTURE: drains, wall, road, river, guardrail, lamps, signs
+   ===================================================================== */
+const concrete = std(0xffffff, { map: concreteTex, normalMap: TEX.concN, roughness: .9 });
+const waterMat = new THREE.MeshStandardMaterial({ color: 0x3a8fd0, emissive: 0x0b3a66, transparent: true, opacity: 0, roughness: .15 });
+function drain(fn, n = 50, w = .6){
+  const curve = new THREE.CatmullRomCurve3(line(n, fn));
+  const ch = new THREE.Mesh(new THREE.TubeGeometry(curve, n * 2, w / 2, 8), concrete); ch.receiveShadow = true;
+  const fl = new THREE.Mesh(new THREE.TubeGeometry(curve, n * 2, w / 2.7, 8), waterMat); fl.position.y = .07;
+  G.infra.add(ch, fl); return ch;
+}
+const crestDrain = drain(t => { const z = lerp(-15.5, 15.5, t); return onSurface(faceX(-12, z), z, -.06); });
+const bermDrain  = drain(t => { const z = lerp(-15.5, 15.5, t); return onSurface(faceX(0, z), z, -.06); });
+const toeDrain   = drain(t => { const z = lerp(-15.5, 15.5, t); return new THREE.Vector3(9.35, surfaceY(9.35, z) - .03, z); });
+const cascade    = drain(t => { const xs = lerp(-12, 9.35, t); return onSurface(xs < 6 ? faceX(xs, -10.2) : xs, -10.2, .02); }, 70, .55);
+const hDrains = [];
+for (const z of [-7.5, -4.5, -1.5, 1.5, 4.5, 7.5]){
+  const pipe = new THREE.Mesh(new THREE.CylinderGeometry(.08, .08, 1.4, 10), std(0xe9e3d5));
+  pipe.rotation.z = Math.PI/2 - .25; pipe.position.copy(onSurface(faceX(5.2, z), z, .05)).add(new THREE.Vector3(-.35, -.05, 0)); G.infra.add(pipe); hDrains.push(pipe);
+}
+const wall = new THREE.Mesh(new THREE.BoxGeometry(.55, 2.3, 2 * ENG_HALF), std(0xffffff, { map: concreteTex, normalMap: TEX.concN, roughness: .88 }));
+wall.position.set(10.35, .95, 0); wall.castShadow = wall.receiveShadow = true; G.infra.add(wall);
+const coping = new THREE.Mesh(new THREE.BoxGeometry(.75, .14, 2 * ENG_HALF), std(0xd8d4ca)); coping.position.set(10.35, 2.15, 0); G.infra.add(coping);
+for (let z = -14.5; z <= 14.5; z += 2.2){ const w = new THREE.Mesh(new THREE.CylinderGeometry(.07, .07, .2, 8), std(0x161616)); w.rotation.z = Math.PI/2; w.position.set(10.64, .55, z); G.infra.add(w); }
+// road
+const roadMat = new THREE.MeshStandardMaterial({ map: asphaltTex, normalMap: TEX.roadN, normalScale: new THREE.Vector2(.6, .6), color: 0xffffff, roughness: .82, metalness: 0 });
+const road = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 120), roadMat); road.rotation.x = -Math.PI/2; road.position.set(14.2, .862, 0); road.receiveShadow = true; G.infra.add(road);
+const paint = new THREE.MeshStandardMaterial({ color: 0xf2f2ee, roughness: .6, polygonOffset: true, polygonOffsetFactor: -2 });
+// Rain puddles in the wheel paths (appear as the rain plate reading rises)
+const puddleMat = new THREE.MeshStandardMaterial({ color: 0x14181d, roughness: .03, metalness: 0, transparent: true, opacity: 0, polygonOffset: true, polygonOffsetFactor: -3, depthWrite: false });
+for (let i = 0; i < 14; i++){ const u = [12.15, 13.45, 14.95, 16.25][i % 4], z = -55 + i * 8.1 + hash(i, 5) * 3;
+  const pd = new THREE.Mesh(new THREE.CircleGeometry(1, 28), puddleMat); pd.rotation.x = -Math.PI / 2; pd.scale.set(.35 + hash(i, 6) * .45, .9 + hash(i, 7) * 1.6, 1); pd.position.set(u, .866, z); G.infra.add(pd); }
+for (const x of [11.65, 16.75]){ const e = new THREE.Mesh(new THREE.PlaneGeometry(.12, 120), paint); e.rotation.x = -Math.PI/2; e.position.set(x, .868, 0); G.infra.add(e); }
+{ const dash = new THREE.InstancedMesh(new THREE.PlaneGeometry(.12, 2.2).rotateX(-Math.PI/2), paint, 30); const m = new THREE.Matrix4();
+  for (let i = 0; i < 30; i++){ m.makeTranslation(14.2, .868, -58 + i * 4); dash.setMatrixAt(i, m); } G.infra.add(dash); }
+for (const [x0, z] of [[11.4, 17.8], [14.2, -17.8]]){ const s = new THREE.Mesh(new THREE.PlaneGeometry(2.8, .3), paint); s.rotation.x = -Math.PI/2; s.position.set(x0 + 1.4, .869, z); G.infra.add(s); }
+for (const x of [11.3, 17.1]){ const k = new THREE.Mesh(new THREE.BoxGeometry(.25, .18, 120), concrete); k.position.set(x, .92, 0); k.receiveShadow = true; G.infra.add(k); }
+// river (with animated ripples)
+const river = new THREE.Mesh(new THREE.PlaneGeometry(6.6, 120), new THREE.MeshStandardMaterial({ color: 0x2c5f6b, roughness: .06, metalness: .15, normalMap: waterNormal, normalScale: new THREE.Vector2(.35, .35), transparent: true, opacity: .92 }));
+river.rotation.x = -Math.PI/2; river.position.set(24.5, .12, 0); G.infra.add(river);
+// guardrail (W-beam) on the river side
+{
+  const posts = new THREE.InstancedMesh(new THREE.BoxGeometry(.12, .9, .12), std(0x9aa1a8, { metalness: .7, roughness: .35 }), 61); const m = new THREE.Matrix4();
+  for (let i = 0; i < 61; i++){ m.makeTranslation(17.85, 1.15, -60 + i * 2); posts.setMatrixAt(i, m); } posts.castShadow = true; G.infra.add(posts);
+  const beam = new THREE.Mesh(new THREE.BoxGeometry(.06, .32, 120), std(0xc5ccd3, { metalness: .85, roughness: .3 })); beam.position.set(17.78, 1.4, 0); beam.castShadow = true; G.infra.add(beam);
+}
+// street lamps
+const lampHeads = [], lampLights = [];
+for (const z of [-36, -12, 12, 36]){
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(.07, .1, 7, 10), std(0x8d949b, { metalness: .6, roughness: .4 })); pole.position.set(18.9, 4.1, z);
+  const arm = new THREE.Mesh(new THREE.BoxGeometry(2.4, .08, .08), pole.material); arm.position.set(17.8, 7.5, z);
+  const head = new THREE.Mesh(new THREE.BoxGeometry(.7, .14, .32), std(0xf4f1e6, { emissive: 0xffd9a0, emissiveIntensity: 0 })); head.position.set(16.7, 7.42, z);
+  const light = new THREE.PointLight(0xffd29a, 0, 22, 1.6); light.position.set(16.7, 7.1, z);
+  G.infra.add(pole, arm, head, light); lampHeads.push(head); lampLights.push(light);
+}
+// warning signs (Malaysian style)
+for (const [x, z, rot] of [[10.9, 25, 0], [17.5, -25, Math.PI]]){
+  const post = new THREE.Mesh(new THREE.CylinderGeometry(.05, .05, 2.4, 8), std(0x9aa1a8, { metalness: .6 })); post.position.set(x, 2.05, z);
+  const plate = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 1.4), new THREE.MeshStandardMaterial({ map: signTex, transparent: true, side: THREE.DoubleSide, roughness: .5 }));
+  plate.position.set(x, 3.2, z); plate.rotation.y = rot; G.infra.add(post, plate);
+}
+
+/* =====================================================================
+   9. VEGETATION: wind-swayed grass, rainforest, oil-palm estate
+   ===================================================================== */
+const windUniform = { value: 0 };
+const fancyMats = [], grassInfo = { mesh: null, n: 0 };   // custom-shader materials + their safe fallbacks
+function swayMaterial(mat, amount){
+  mat.onBeforeCompile = sh => {
+    sh.uniforms.uTime = windUniform;
+    sh.vertexShader = 'uniform float uTime;\n' + sh.vertexShader.replace('#include <begin_vertex>',
+      `#include <begin_vertex>
+       #ifdef USE_INSTANCING
+         float ph = instanceMatrix[3].x * .37 + instanceMatrix[3].z * .23;
+       #else
+         float ph = 0.0;
+       #endif
+       float k = max(position.y, 0.0);
+       transformed.x += sin(uTime * 1.6 + ph) * ${amount.toFixed(3)} * k;
+       transformed.z += cos(uTime * 1.3 + ph * 1.7) * ${(amount * .6).toFixed(3)} * k;`);
+  };
+  return mat;
+}
+{ // grass: clumps of 9 curved, tapered blades (dark base -> light tip)
+  const pos = [], col = [], nor = [], idx = []; let vi = 0;
+  for (let b = 0; b < 9; b++){
+    const r = k => hash(b + k, 77), a = r(0) * 6.28, ox = Math.cos(a) * .1 * r(20), oz = Math.sin(a) * .1 * r(40);
+    const h = .32 + r(60) * .32, w = .028 + r(80) * .02, lean = .08 + r(100) * .22, la = r(120) * 6.28, sx = -Math.sin(la), sz = Math.cos(la);
+    for (let k = 0; k <= 3; k++){ const t = k / 3, cx = ox + Math.cos(la) * lean * t * t, cz = oz + Math.sin(la) * lean * t * t, ww = w * (1 - t * .92);
+      pos.push(cx - sx * ww, h * t, cz - sz * ww, cx + sx * ww, h * t, cz + sz * ww); const cc = [.1 + .27 * t, .2 + .36 * t, .05 + .11 * t]; col.push(...cc, ...cc); nor.push(0, 1, 0, 0, 1, 0); }
+    for (let k = 0; k < 3; k++){ const a0 = vi + k * 2; idx.push(a0, a0 + 1, a0 + 2, a0 + 1, a0 + 3, a0 + 2); }
+    vi += 8;
+  }
+  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); geo.setIndex(idx);
+  const mat = swayMaterial(new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: .9 }), .12);
+  const MAX = 5000, grass = new THREE.InstancedMesh(geo, mat, MAX); const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), c = new THREE.Color();
+  fancyMats.push({ mesh: grass, safe: new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: .9 }) });
+  let n = 0;
+  for (let i = 0; i < 90000 && n < MAX; i++){
+    const x = -22 + hash(i, 1) * 44, z = -18 + hash(i, 2) * 36, xs = xsOf(x, z);
+    const ok = (x < 10 && Math.abs(z) < 17.5) || (x > 18.3 && x < 21.1);
+    if (!ok || Math.abs(xs + 12) < .55 || Math.abs(xs) < .6 || (Math.abs(z + 10.2) < .5 && x < 9.6) || (x > 8.9 && x < 10.75)) continue;
+    if (x < -18 && hash(i, 9) > .35) continue;
+    const sc = .7 + hash(i, 3) * .8; p.set(x, surfaceY(x, z) - .02, z); q.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, hash(i, 4) * 6.28); s.set(sc, sc * (.8 + hash(i, 5) * .6), sc);
+    grass.setMatrixAt(n, m.compose(p, q, s)); grass.setColorAt(n, c.setRGB(.8 + .35 * hash(i, 6), .88 + .25 * hash(i, 7), .65 + .35 * hash(i, 8))); n++;
+  }
+  grass.count = n; grass.receiveShadow = true; G.veg.add(grass); grassInfo.mesh = grass; grassInfo.n = n;
+}
+function blobGeometry(parts){
+  const arr = [];
+  for (const [ox, oy, oz, r] of parts){ const g = new THREE.IcosahedronGeometry(r, 2), p = g.getAttribute('position');
+    for (let i = 0; i < p.count; i++){ const x = p.getX(i), y = p.getY(i), z = p.getZ(i), k = 1 + .16 * Math.sin(x*3.3 + y*2.1) * Math.cos(z*2.9 + x); arr.push(x*k + ox, y*k*.85 + oy, z*k + oz); } }
+  let geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
+  geo = mergeVertices(geo, 1e-3); geo.computeVertexNormals(); return geo;
+}
+{ // rainforest trees
+  const canopyGeo = blobGeometry([[0, 0, 0, 1.15], [.85, -.2, .3, .85], [-.75, -.15, -.35, .9], [.1, .45, -.6, .8], [-.2, .3, .8, .75]]);
+  const trunkGeo = new THREE.CylinderGeometry(.09, .16, 1, 7).translate(0, .5, 0);
+  const MAX = 280, canopy = new THREE.InstancedMesh(canopyGeo, swayMaterial(new THREE.MeshStandardMaterial({ roughness: .85 }), .025), MAX), trunk = new THREE.InstancedMesh(trunkGeo, std(0x5a4632, { roughness: 1 }), MAX);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), c = new THREE.Color(); let n = 0;
+  for (let i = 0; i < 9000 && n < MAX; i++){
+    const x = -60 + hash(i, 11) * 70, z = -60 + hash(i, 12) * 120, xs = xsOf(x, z);
+    if (x > 9.6) continue;
+    const natural = zBlend(z) > .55 || xs < -17.5;
+    if (!natural || hash(i, 13) > .55) continue;
+    const y = surfaceY(x, z), sc = 1.4 + hash(i, 14) * 1.6, th = 2.2 * sc;
+    q.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, hash(i, 15) * 6.28);
+    trunk.setMatrixAt(n, m.compose(p.set(x, y - .1, z), q, s.set(sc, th, sc)));
+    canopy.setMatrixAt(n, m.compose(p.set(x, y + th + .4 * sc, z), q, s.set(sc, sc, sc)));
+    canopy.setColorAt(n, c.setHSL(.27 + hash(i, 16) * .07, .42 + hash(i, 17) * .18, .22 + hash(i, 18) * .1)); n++;
+  }
+  fancyMats.push({ mesh: canopy, safe: new THREE.MeshStandardMaterial({ roughness: .85 }) });
+  canopy.count = trunk.count = n; canopy.castShadow = trunk.castShadow = true; canopy.receiveShadow = true; G.veg.add(canopy, trunk);
+}
+{ // oil-palm estate across the river
+  const pos = [], fronds = 15;
+  for (let f = 0; f < fronds; f++){
+    const a = f / fronds * Math.PI * 2 + (f % 2) * .2, up = .55 + (f % 3) * .28, L = 3.1 + (f % 4) * .3, seg = 9, sx = -Math.sin(a), sz = Math.cos(a);
+    const P = t => { const r = t * L; return [Math.cos(a) * r, up * r - 1.15 * r * r / L, Math.sin(a) * r]; };
+    for (let k = 0; k < seg; k++){
+      const t0 = k / seg, t1 = (k + 1) / seg, w0 = .5 * Math.sin(Math.PI * Math.min(1, t0 * 1.05)) + .04, w1 = .5 * Math.sin(Math.PI * Math.min(1, t1 * 1.05)) + .04;
+      const p0 = P(t0), p1 = P(t1), q = (pp, w) => [pp[0] + sx * w, pp[1] - Math.abs(w) * .25, pp[2] + sz * w];
+      const a0 = q(p0, -w0), b0 = q(p0, w0), a1 = q(p1, -w1), b1 = q(p1, w1);
+      pos.push(...a0, ...p0, ...p1, ...a0, ...p1, ...a1, ...p0, ...b0, ...b1, ...p0, ...b1, ...p1);
+    }
+  }
+  const crownGeo = new THREE.BufferGeometry(); crownGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); crownGeo.computeVertexNormals();
+  const trunkGeo = new THREE.CylinderGeometry(.26, .36, 1, 9).translate(0, .5, 0);
+  const pts = []; for (let x = 30; x <= 57; x += 4.6) for (let z = -57; z <= 57; z += 4.6) pts.push([x + (hash(x, z) - .5) * .6 + ((Math.round(z / 4.6) % 2) ? 2.3 : 0), z + (hash(z, x) - .5) * .6]);
+  const crown = new THREE.InstancedMesh(crownGeo, swayMaterial(new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: .8 }), .05), pts.length);
+  const trunk = new THREE.InstancedMesh(trunkGeo, std(0x6b5a44, { roughness: 1 }), pts.length);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), c = new THREE.Color();
+  pts.forEach(([x, z], i) => { const y = surfaceY(x, z), h = 3.4 + hash(i, 21) * 2.4; q.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, hash(i, 22) * 6.28);
+    trunk.setMatrixAt(i, m.compose(p.set(x, y - .1, z), q, s.set(1, h, 1))); crown.setMatrixAt(i, m.compose(p.set(x, y + h, z), q, s.set(1, 1, 1)));
+    crown.setColorAt(i, c.setHSL(.25 + hash(i, 23) * .05, .5, .26 + hash(i, 24) * .08)); });
+  crown.castShadow = trunk.castShadow = true; G.veg.add(crown, trunk);
+  fancyMats.push({ mesh: crown, safe: new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: .8 }) });
+}
+
+/* =====================================================================
+   10. JUNCTION CATALOGUE
+   ===================================================================== */
+const INFO = {
+  S1:{g:'Sensors',title:'Rain plate sensor',type:'Sensor · rain_pct, rain_wet',field:'rain',why:'On the open <b>crest</b>, away from tree cover, so the plate sees the same rain that soaks the slope.',watch:`Warning when ≥ ${TH.rainWarn}% with wet soil. Check rain_pct against rain_wet after calibration.`},
+  S2:{g:'Sensors',title:'Soil moisture probe',type:'Sensor · soil_pct',field:'soil',why:'In the <b>upper slope face</b>, the infiltration zone above the potential slip surface.',watch:`Warning when ≥ ${TH.soilWarn}% together with rain.`},
+  S3:{g:'Sensors',title:'MPU6050 tilt + accelerometer',type:'Sensor · tilt_deg, accel_x/y/z_g',field:'tilt',why:'On a stake just below the <b>crest tension crack</b>, where rotation of a sliding block appears first. The stake leans by the measured angle; the violet ghost leans by the 10-minute forecast.',watch:`WARNING ≥ ${TH.tiltWarn}°, HIGH RISK ≥ ${TH.tiltHigh}° (proposal thresholds, calibrate in tests).`},
+  S4:{g:'Sensors',title:'SW-420 vibration',type:'Sensor · vib_last_60s',field:'vib',why:'At the <b>toe beside the road</b>, where ground shaking and traffic vibration are felt.',watch:`Warning ≥ ${TH.vibWarn}/60 s; high with heavy rain ≥ ${TH.vibHigh}/60 s.`},
+  S5:{g:'Sensors',title:'ESP32-CAM (OV2640)',type:'Sensor · camera_info',field:'cam',why:'Across the road facing the <b>whole slope face</b> (view cone shown) for baseline / after-rain / after-movement photos.',watch:'Click to open the camera panel. Live HTTP streams only work on the same network.'},
+  S6:{g:'Sensors',title:'DHT11 temperature & humidity',type:'Sensor · temperature, humidity',field:'climate',why:'In a ventilated <b>radiation shield</b> at the dry-area station. Logs air conditions; not a ground-movement sensor.',watch:'Logged for analysis; may be added to the MLR after testing.'},
+  J1:{g:'Slope junctions',title:'Crest & tension crack',type:'Junction · where failure starts',field:'crack',why:'The head of a potential slide. Cracks let rain straight into the slope and are the first visible sign of movement.',watch:'Crack opening in the model scales with measured tilt.'},
+  J2:{g:'Slope junctions',title:'Crest interceptor drain',type:'Junction · surface drainage',field:'drain',why:'Catches runoff from the hill above before it reaches the slope face.',watch:'Water flow animates with the rain plate reading.'},
+  J3:{g:'Slope junctions',title:'Upper slope face',type:'Junction · infiltration zone',field:'soil',why:'Steepest section. The turf darkens as soil moisture rises.',watch:'Soil probe S2 measures here.'},
+  J4:{g:'Slope junctions',title:'Berm & berm drain',type:'Junction · slope break',field:'drain',why:'A bench that breaks the slope length and collects runoff.',watch:'Keep clear of silt.'},
+  J5:{g:'Slope junctions',title:'Cascade drain',type:'Junction · drainage path',field:'drain',why:'Carries water from crest and berm drains down to the toe without eroding the face.',watch:'Overflow during storms.'},
+  J6:{g:'Slope junctions',title:'Horizontal drains',type:'Junction · groundwater relief',field:'none',why:'Pipes drilled into the lower face to relieve water pressure.',watch:'Not instrumented in SmartSlope.'},
+  J7:{g:'Slope junctions',title:'Toe & retaining wall',type:'Junction · toe support',field:'toe',why:'Where a slip surface would exit. Weep holes relieve water behind the wall.',watch:'Vibration sensor S4 sits here.'},
+  J8:{g:'Slope junctions',title:'Toe drain',type:'Junction · outlet',field:'drain',why:'Collects all surface drainage before the road.',watch:'Ponding on the road in heavy rain.'},
+  J9:{g:'Slope junctions',title:'Road (element at risk)',type:'Junction · consequence',field:'road',why:'What the warning system protects. The barrier and traffic light control both approaches.',watch:'Status follows reported actuator telemetry.'},
+  J10:{g:'Slope junctions',title:'Potential slip zone',type:'Junction · illustrative mechanism',field:'zone',why:'Representative slide from the crest crack to the toe. Shown to explain the mechanism; <b>no geotechnical stability calculation</b> is part of SmartSlope.',watch:'Coloured by the latest AI category when available.'},
+  A1:{g:'Actuators',title:'SG90 servo barrier',type:'Actuator · actuator_states.barrier',field:'barrier',why:'Closes the road approaches on HIGH RISK (proposal scene 3).',watch:'Shown from real telemetry only; otherwise NOT REPORTED.'},
+  A2:{g:'Actuators',title:'3-LED traffic light',type:'Actuator · actuator_states.traffic_light',field:'light',why:'Green NORMAL · Yellow WARNING · Red HIGH RISK.',watch:'Real colour from telemetry; dark when not reported.'},
+  A3:{g:'Actuators',title:'5V active buzzer',type:'Actuator · actuator_states.buzzer_on',field:'buzzer',why:'Intermittent for WARNING, continuous for HIGH RISK.',watch:'Sound rings appear when the buzzer is reported on.'},
+  A4:{g:'Actuators',title:'ISD1820 voice message',type:'Actuator · actuator_states.voice_on',field:'voice',why:'Plays a recorded emergency message on HIGH RISK.',watch:'Reported by the ESP32 after playback.'},
+  N1:{g:'Data network',title:'Dry-area station (ESP32-C6)',type:'Network · edge controller',field:'gateway',why:'Weather-proof enclosure on the dry crest: ESP32-C6, power, DHT11 shield and antenna. Runs the <b>local fallback rules</b> if Wi-Fi or the cloud is lost.',watch:'Status LED: green ONLINE, amber OFFLINE, red FAULT.'},
+  N2:{g:'Data network',title:'Wi-Fi uplink',type:'Network · link',field:'uplink',why:'Sends readings to Supabase and receives nothing safety-critical: actuators never depend on it.',watch:`Data older than ${TH.staleSec} s = OFFLINE.`},
+  N3:{g:'Data network',title:'Supabase',type:'Network · database + Realtime',field:'cloud',why:'Stores readings, actuator states, events, predictions and test evidence.',watch:'RLS controls who can read.'},
+  N4:{g:'Data network',title:'AI: MLR forecast + Groq',type:'Network · analytics',field:'ai',why:'MLR predicts tilt 10 minutes ahead from soil, rain, tilt and vibration. Groq only explains patterns.',watch:'MAE/RMSE are compared with a no-change baseline.'},
+  N5:{g:'Data network',title:'Flutter dashboard',type:'Network · operator view',field:'app',why:'This app: Realtime updates, evidence, reports.',watch:''},
+};
+function addLabel(id, obj, offset){
+  const div = document.createElement('div'); div.className = 'lbl g-' + id[0];
+  div.innerHTML = `<b>${id.startsWith('E|') ? '●' : id}</b>${INFO[id].title.replace(/ \(.*\)$/, '')}`;
+  div.addEventListener('pointerdown', e => e.stopPropagation());
+  div.addEventListener('click', e => { e.stopPropagation(); stopTour(); select(id, true); });
+  const l = new CSS2DObject(div); l.position.copy(offset ?? new THREE.Vector3(0, 1.6, 0)); obj.add(l); labels[id] = l; return l;
+}
+const pickable = (id, ...ms) => ms.forEach(m => { m.userData.id = id; pickables.push(m); });
+function anchor(id, pos, r = 1.1){ const a = new THREE.Mesh(new THREE.SphereGeometry(r, 8, 6), new THREE.MeshBasicMaterial({ visible: false })); a.position.copy(pos); G.ground.add(a); pickable(id, a); addLabel(id, a, new THREE.Vector3(0, .6, 0)); return a; }
+anchor('J1', onSurface(faceX(SLIP.A.x, 3.5), 3.5, .4)); anchor('J2', onSurface(faceX(-12, 7), 7, .3)); anchor('J3', onSurface(faceX(-5, 7.5), 7.5, .4));
+anchor('J4', onSurface(faceX(0, 9.5), 9.5, .3)); anchor('J5', onSurface(faceX(-4, -10.2), -10.2, .3)); anchor('J6', onSurface(faceX(5.2, 7.5), 7.5, .4));
+anchor('J7', new THREE.Vector3(10.35, 2.6, 8)); anchor('J8', new THREE.Vector3(9.35, 1.3, -13)); anchor('J9', new THREE.Vector3(14.2, 1.3, 10)); anchor('J10', new THREE.Vector3(2, SLIP.arcY(2) + 2, 0));
+pickable('J2', crestDrain); pickable('J4', bermDrain); pickable('J8', toeDrain); pickable('J5', cascade); pickable('J7', wall, coping); pickable('J9', road); pickable('J1', crack); pickable('J10', slipTube); hDrains.forEach(p => pickable('J6', p));
+
+/* =====================================================================
+   11. SENSORS + DRY-AREA STATION (real device forms)
+   ===================================================================== */
+const SPOS = { S1: onSurface(-16.6, -6.4), S2: onSurface(faceX(-4.5, 2), 2), S3: onSurface(faceX(-8.6, -2.2), -2.2), S4: new THREE.Vector3(9.05, surfaceY(9.05, 3.4), 3.4), S5: new THREE.Vector3(20.3, .6, 5) };
+const STATION = onSurface(-14.8, -10);
+const metal = std(0x9aa3ab, { metalness: .7, roughness: .35 }), blueBoard = std(0x1d4ed8, { roughness: .5 });
+const statusMeshes = {};
+function glow(color){ return std(0x222222, { emissive: color, emissiveIntensity: 0 }); }
+{ // S1 rain plate
+  const g = new THREE.Group(); g.position.copy(SPOS.S1);
+  const post = new THREE.Mesh(new THREE.CylinderGeometry(.04, .05, 1.2, 8), metal); post.position.y = .6;
+  const plate = new THREE.Mesh(new THREE.BoxGeometry(.55, .03, .42), new THREE.MeshStandardMaterial({ map: rainPlateTex, roughness: .35 })); plate.position.y = 1.22; plate.rotation.z = .5;
+  const led = new THREE.Mesh(new THREE.SphereGeometry(.035, 8, 6), glow(0x22e08f)); led.position.set(.18, 1.32, .15);
+  g.add(post, plate, led); G.sensors.add(g); pickable('S1', plate, post); addLabel('S1', g, new THREE.Vector3(0, 2, 0)); statusMeshes.S1 = led;
+}
+{ // S2 soil probe
+  const g = new THREE.Group(); g.position.copy(SPOS.S2);
+  const probe = new THREE.Mesh(new THREE.BoxGeometry(.08, .7, .025), std(0x111111)); probe.position.y = .05;
+  const head = new THREE.Mesh(new THREE.BoxGeometry(.32, .2, .16), std(0xe5e7eb, { roughness: .4 })); head.position.y = .46;
+  const led = new THREE.Mesh(new THREE.SphereGeometry(.035, 8, 6), glow(0x22e08f)); led.position.set(0, .48, .085);
+  g.add(probe, head, led); G.sensors.add(g); pickable('S2', head); addLabel('S2', g, new THREE.Vector3(0, 1.3, 0)); statusMeshes.S2 = led;
+}
+const tiltPivot = new THREE.Group(), ghostPivot = new THREE.Group();
+{ // S3 MPU6050 on a steel stake
+  tiltPivot.position.copy(SPOS.S3); ghostPivot.position.copy(SPOS.S3); G.sensors.add(tiltPivot, ghostPivot);
+  const stake = new THREE.Mesh(new THREE.CylinderGeometry(.045, .06, 1.9, 10), metal); stake.position.y = .95; stake.castShadow = true;
+  const box = new THREE.Mesh(new THREE.BoxGeometry(.3, .2, .22), std(0xf1f5f9, { roughness: .4 })); box.position.y = 1.95;
+  const board = new THREE.Mesh(new THREE.BoxGeometry(.2, .02, .16), blueBoard); board.position.y = 2.06;
+  const led = new THREE.Mesh(new THREE.SphereGeometry(.035, 8, 6), glow(0x22e08f)); led.position.set(0, 1.95, .115);
+  tiltPivot.add(stake, box, board, led);
+  const gm = new THREE.MeshBasicMaterial({ color: C.pred, transparent: true, opacity: .35, depthWrite: false });
+  const gs = new THREE.Mesh(new THREE.CylinderGeometry(.05, .05, 2.05, 8), gm); gs.position.y = 1.02; ghostPivot.add(gs); ghostPivot.visible = false;
+  const ref = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 2.4, 0)]), new THREE.LineDashedMaterial({ color: 0xffffff, dashSize: .12, gapSize: .08, transparent: true, opacity: .6 }));
+  ref.computeLineDistances(); ref.position.copy(SPOS.S3); G.sensors.add(ref);
+  pickable('S3', stake, box); addLabel('S3', tiltPivot, new THREE.Vector3(0, 2.7, 0)); statusMeshes.S3 = led;
+}
+const ripples = [];
+{ // S4 SW-420
+  const g = new THREE.Group(); g.position.copy(SPOS.S4);
+  const stake = new THREE.Mesh(new THREE.CylinderGeometry(.03, .03, .6, 8), metal); stake.position.y = .2;
+  const box = new THREE.Mesh(new THREE.BoxGeometry(.26, .14, .2), std(0xf1f5f9)); box.position.y = .55;
+  const board = new THREE.Mesh(new THREE.BoxGeometry(.18, .02, .12), blueBoard); board.position.y = .63;
+  const led = new THREE.Mesh(new THREE.SphereGeometry(.03, 8, 6), glow(0x22e08f)); led.position.set(0, .56, .105);
+  g.add(stake, box, board, led); G.sensors.add(g); pickable('S4', box); addLabel('S4', g, new THREE.Vector3(0, 1.3, 0)); statusMeshes.S4 = led;
+  for (let i = 0; i < 3; i++){ const r = new THREE.Mesh(new THREE.RingGeometry(.9, 1, 48), new THREE.MeshBasicMaterial({ color: 0xb9a6ff, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false }));
+    r.rotation.x = -Math.PI/2; r.position.copy(SPOS.S4).add(new THREE.Vector3(0, .08, 0)); r.userData.phase = i / 3; G.sensors.add(r); ripples.push(r); }
+}
+{ // S5 ESP32-CAM on pole across the road, looking at the slope face
+  const g = new THREE.Group(); g.position.copy(SPOS.S5);
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(.07, .09, 4.4, 10), metal); pole.position.y = 2.2; pole.castShadow = true;
+  const house = new THREE.Mesh(new THREE.BoxGeometry(.5, .3, .32), std(0xf8fafc, { roughness: .35 })); house.position.set(-.2, 4.35, 0);
+  const lens = new THREE.Mesh(new THREE.CylinderGeometry(.08, .08, .1, 16), std(0x0b0b0b, { metalness: .6, roughness: .15 })); lens.rotation.z = Math.PI/2; lens.position.set(-.48, 4.35, 0);
+  g.add(pole, house, lens); G.sensors.add(g); pickable('S5', house, pole); addLabel('S5', g, new THREE.Vector3(0, 5.1, 0));
+  const from = SPOS.S5.clone().add(new THREE.Vector3(-.5, 4.35, 0)), to = new THREE.Vector3(-1, 6.5, 0), len = from.distanceTo(to);
+  const cone = new THREE.Mesh(new THREE.ConeGeometry(7.5, len, 40, 1, true), new THREE.MeshBasicMaterial({ color: 0xa5b4fc, transparent: true, opacity: .05, side: THREE.DoubleSide, depthWrite: false }));
+  cone.position.copy(from).lerp(to, .5); cone.lookAt(to); cone.rotateX(-Math.PI/2); G.data.add(cone);
+}
+const stationLed = new THREE.Mesh(new THREE.SphereGeometry(.05, 10, 8), glow(0x22e08f));
+let antennaTip;
+{ // N1 dry-area station + S6 DHT11 radiation shield
+  const g = new THREE.Group(); g.position.copy(STATION);
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(1.9, .2, 1.5), concrete); pad.position.y = .02; pad.receiveShadow = true;
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(.07, .08, 3.4, 10), metal); pole.position.y = 1.7; pole.castShadow = true;
+  const box = new THREE.Mesh(new THREE.BoxGeometry(.62, .78, .3), std(0xd6dade, { roughness: .45 })); box.position.set(0, 1.45, .22); box.castShadow = true;
+  const win = new THREE.Mesh(new THREE.PlaneGeometry(.44, .44), new THREE.MeshStandardMaterial({ map: pcbTex, roughness: .3 })); win.position.set(0, 1.5, .375);
+  const glass = new THREE.Mesh(new THREE.PlaneGeometry(.5, .5), new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: .05, transmission: .9, transparent: true, opacity: .25 })); glass.position.set(0, 1.5, .38);
+  stationLed.position.set(.22, 1.78, .38);
+  const solar = new THREE.Mesh(new THREE.BoxGeometry(1.1, .04, .7), new THREE.MeshStandardMaterial({ map: solarTex, metalness: .5, roughness: .25 })); solar.position.set(0, 3.45, 0); solar.rotation.x = -.45; solar.castShadow = true;
+  const ant = new THREE.Mesh(new THREE.CylinderGeometry(.015, .015, .9, 6), std(0x111111)); ant.position.set(.32, 2.3, .22);
+  const shield = new THREE.Group(); shield.position.set(-.55, 2.2, 0);
+  for (let k = 0; k < 6; k++){ const d = new THREE.Mesh(new THREE.CylinderGeometry(.17 - k*.006, .2 - k*.006, .05, 20), std(0xf8fafc, { roughness: .5 })); d.position.y = k * .07; d.castShadow = true; shield.add(d); }
+  const arm = new THREE.Mesh(new THREE.BoxGeometry(.5, .04, .04), metal); arm.position.set(-.3, 2.35, 0);
+  g.add(pad, pole, box, win, glass, stationLed, solar, ant, shield, arm); G.sensors.add(g);
+  pickable('N1', box, solar, pole, pad); addLabel('N1', g, new THREE.Vector3(.3, 4.2, 0));
+  pickable('S6', ...shield.children); addLabel('S6', shield, new THREE.Vector3(0, .8, 0));
+  antennaTip = STATION.clone().add(new THREE.Vector3(.32, 2.75, .22));
+  const n2 = new THREE.Object3D(); n2.position.set(.32, 2.85, .22); g.add(n2); addLabel('N2', n2, new THREE.Vector3(0, .5, 0)); pickable('N2', ant);
+}
+
+/* =====================================================================
+   12. ACTUATORS: 3-LED traffic lights, SG90 barriers, buzzer/voice horn
+   ===================================================================== */
+const signals = [], barriers = [], soundRings = [];
+function trafficSignal(x, z, facing){
+  const g = new THREE.Group(); g.position.set(x, .9, z); g.rotation.y = facing;
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(.07, .09, 3.2, 10), std(0x3b4148, { metalness: .5 })); pole.position.y = 1.6; pole.castShadow = true;
+  const head = new THREE.Mesh(new THREE.BoxGeometry(.42, 1.2, .3), std(0x15181c, { roughness: .5 })); head.position.y = 3.4; head.castShadow = true;
+  const lamps = {};
+  [['R', .38, 0xff2d40], ['Y', 0, 0xffb020], ['G', -.38, 0x1fe38a]].forEach(([k, dy, col]) => {
+    const l = new THREE.Mesh(new THREE.CircleGeometry(.13, 24), new THREE.MeshStandardMaterial({ color: 0x1b1b1b, emissive: col, emissiveIntensity: 0, roughness: .3 })); l.position.set(0, 3.4 + dy, .152);
+    const visor = new THREE.Mesh(new THREE.CylinderGeometry(.16, .16, .14, 20, 1, true, 0, Math.PI), std(0x0e0f11, { side: THREE.DoubleSide })); visor.rotation.x = Math.PI/2; visor.rotation.y = Math.PI; visor.position.set(0, 3.4 + dy + .02, .22);
+    g.add(l, visor); lamps[k] = l;
+  });
+  const light = new THREE.PointLight(0xffffff, 0, 9, 2); light.position.set(0, 3.4, .6);
+  g.add(pole, head, light); G.act.add(g); pickable('A2', head, pole); signals.push({ g, lamps, light }); return g;
+}
+const sig1 = trafficSignal(11.05, 18.6, 0), sig2 = trafficSignal(17.35, -18.6, Math.PI);
+addLabel('A2', sig1, new THREE.Vector3(0, 4.4, 0));
+function makeBarrier(x, z, dir){
+  const cab = new THREE.Mesh(new THREE.BoxGeometry(.4, 1, .4), std(0xeef0f2, { roughness: .4 })); cab.position.set(x, 1.4, z); cab.castShadow = true;
+  const pivot = new THREE.Group(); pivot.position.set(x, 1.8, z);
+  const arm = new THREE.Mesh(new THREE.BoxGeometry(3.1, .12, .1), new THREE.MeshStandardMaterial({ map: stripeTex, roughness: .4, emissive: 0xff2244, emissiveIntensity: 0 })); arm.position.x = dir * 1.55; arm.castShadow = true;
+  pivot.add(arm); G.act.add(cab, pivot); pickable('A1', cab, arm);
+  const b = { pivot, arm, dir, angle: dir * Math.PI/2 * .95 }; pivot.rotation.z = b.angle; barriers.push(b); return cab;
+}
+addLabel('A1', makeBarrier(11.15, 17.1, 1), new THREE.Vector3(0, 1.2, 0)); makeBarrier(17.25, -17.1, -1);
+{ // horn speaker (buzzer + ISD1820 voice) on signal 1 pole
+  const horn = new THREE.Mesh(new THREE.CylinderGeometry(.22, .06, .45, 18, 1, true), std(0xe5e7eb, { side: THREE.DoubleSide, roughness: .4 }));
+  horn.rotation.x = Math.PI/2; horn.position.set(11.05, 3.55, 18.95); G.act.add(horn); pickable('A3', horn);
+  const spk = new THREE.Object3D(); spk.position.set(11.05, 3.0, 19.2); G.act.add(spk); addLabel('A3', spk, new THREE.Vector3(-.9, 0, 0));
+  const v = new THREE.Object3D(); v.position.set(11.05, 2.4, 19.2); G.act.add(v); addLabel('A4', v, new THREE.Vector3(-.9, 0, 0));
+  const vbox = new THREE.Mesh(new THREE.BoxGeometry(.18, .26, .12), std(0x1f2937)); vbox.position.set(11.05, 2.7, 18.8); G.act.add(vbox); pickable('A4', vbox);
+  for (let i = 0; i < 3; i++){ const r = new THREE.Mesh(new THREE.TorusGeometry(.4, .025, 6, 40), new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0 }));
+    r.position.set(11.05, 3.55, 19.3); r.userData.phase = i / 3; G.act.add(r); soundRings.push(r); }
+}
+
+/* =====================================================================
+   13. DATA FLOW: buried conduits, wireless links, cloud cards
+   ===================================================================== */
+const N3P = new THREE.Vector3(-10, 25, -26), N4P = new THREE.Vector3(5, 27, -28), N5P = new THREE.Vector3(20, 24, -26);
+for (const [id, pos, t, s, col] of [['N3', N3P, 'Supabase', 'Postgres · Realtime', '#34d399'], ['N4', N4P, 'AI engine', 'MLR forecast · Groq', '#a78bfa'], ['N5', N5P, 'Dashboard', 'Flutter Web', '#60a5fa']]){
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: cardTex(t, s, col), transparent: true, depthWrite: false })); sp.scale.set(8, 2.5, 1); sp.position.copy(pos);
+  G.data.add(sp); pickable(id, sp); addLabel(id, sp, new THREE.Vector3(0, 1.8, 0));
+}
+const links = [];
+function groundCurve(a, b){ return new THREE.CatmullRomCurve3(line(30, t => { const x = lerp(a.x, b.x, t), z = lerp(a.z, b.z, t); return new THREE.Vector3(x, surfaceY(x, z) + .06, z); })); }
+const airCurve = (a, b, lift) => { const m = a.clone().lerp(b, .5); m.y += lift; return new THREE.QuadraticBezierCurve3(a.clone(), m, b.clone()); };
+function addLink(curve, color, wireless, statusFn, n = 3){
+  let body;
+  if (wireless){ body = new THREE.Line(new THREE.BufferGeometry().setFromPoints(curve.getPoints(60)), new THREE.LineDashedMaterial({ color, dashSize: .6, gapSize: .4, transparent: true, opacity: .75 })); body.computeLineDistances(); G.data.add(body); }
+  else { body = new THREE.Mesh(new THREE.TubeGeometry(curve, 60, .035, 6), std(0x222831, { roughness: .6 })); G.sensors.add(body); }
+  const dots = Array.from({ length: n }, (_, i) => { const d = new THREE.Mesh(new THREE.SphereGeometry(wireless ? .18 : .09, 10, 8), new THREE.MeshBasicMaterial({ color })); d.userData.phase = i / n; G.data.add(d); return d; });
+  links.push({ curve, body, dots, color: new THREE.Color(color), statusFn, wireless, speed: wireless ? .3 : .45 });
+}
+
+/* =====================================================================
+   14. SLOPE FAILURE SIMULATION (illustrative only)
+   ===================================================================== */
+const failPivot = new THREE.Group(); failPivot.position.set(SLIP.C.x, SLIP.C.y, 0); G.fail.add(failPivot);
+{
+  const shape = new THREE.Shape(), top = line(60, t => { const xs = lerp(SLIP.A.x, SLIP.B.x, t); return [xs, smoothProfile(xs)]; });
+  shape.moveTo(top[0][0] - SLIP.C.x, top[0][1] - SLIP.C.y); for (const [x, y] of top) shape.lineTo(x - SLIP.C.x, y - SLIP.C.y);
+  for (let t = 1; t >= 0; t -= 1/60){ const xs = lerp(SLIP.A.x, SLIP.B.x, t); shape.lineTo(xs - SLIP.C.x, SLIP.arcY(xs) - SLIP.C.y); }
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: SLIP_HALF * 2 - .4, bevelEnabled: false }); geo.translate(0, 0, -(SLIP_HALF - .2));
+  const mass = new THREE.Mesh(geo, [std(0x8a5a34, { roughness: 1 }), std(0x5e8f3e, { roughness: 1 })]); mass.castShadow = true; failPivot.add(mass);
+}
+const debris = Array.from({ length: 22 }, (_, i) => {
+  const d = new THREE.Mesh(new THREE.DodecahedronGeometry(.22 + (i % 4) * .12, 0), std(0x6b5a48, { flatShading: true }));
+  const z = -5 + (i * 7.3) % 10; d.userData = { from: new THREE.Vector3(8.4, 2.2, z), to: new THREE.Vector3(11.8 + (i * 3.7) % 4.8, 1.1, z + ((i % 3) - 1) * .8), delay: (i % 6) * .05 };
+  d.castShadow = true; G.fail.add(d); return d;
+});
+G.fail.visible = false;
+const fail = { active: false, p: 0 };
+function applyFailure(p){
+  const e1 = sm(p, 0, .55), e2 = sm(p, .35, 1);
+  failPivot.rotation.z = .19 * e1; failPivot.position.set(SLIP.C.x + 2.6 * e2, SLIP.C.y - 1.6 * e2, 0);
+  for (const d of debris){ const k = clamp((p - .3 - d.userData.delay) / .6, 0, 1); d.position.lerpVectors(d.userData.from, d.userData.to, sm(k, 0, 1)); d.position.y += Math.sin(k * Math.PI) * .9; d.rotation.set(k*7, k*4, 0); d.visible = k > 0; }
+  for (const i of slipIdx){ const x = tPos.getX(i), z = tPos.getZ(i), w = slipWeight(x, z), scar = SLIP.arcY(xsOf(x, z)) + .15; tPos.setY(i, lerp(baseY[i], Math.min(baseY[i], scar), e1 * w)); }
+  tPos.needsUpdate = true; terrainGeo.computeVertexNormals(); crack.visible = p < .2;
+}
+function resetFailure(){
+  fail.active = false; fail.p = 0; G.fail.visible = false;
+  for (const i of slipIdx) tPos.setY(i, baseY[i]); tPos.needsUpdate = true; terrainGeo.computeVertexNormals(); crack.visible = true;
+  failPivot.rotation.z = 0; failPivot.position.set(SLIP.C.x, SLIP.C.y, 0); $('failBtn').textContent = '⚠ Simulate slope failure'; $('failBtn').classList.remove('on'); lastHeat = ''; refresh();
+}
+
+/* =====================================================================
+   15. WEATHER (rain streaks) + TRAFFIC
+   ===================================================================== */
+const RAIN_N = 4500, rainPos = new Float32Array(RAIN_N * 6);
+for (let i = 0; i < RAIN_N; i++){ const x = -35 + Math.random()*70, y = Math.random()*32, z = -35 + Math.random()*70; rainPos.set([x, y, z, x + .05, y + .7, z + .02], i*6); }
+const rainGeo = new THREE.BufferGeometry(); rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3)); rainGeo.setDrawRange(0, 0);
+const rainLines = new THREE.LineSegments(rainGeo, new THREE.LineBasicMaterial({ color: 0xcfe6ff, transparent: true, opacity: .45, depthWrite: false })); rainLines.frustumCulled = false; G.weather.add(rainLines);
+const cars = [];
+function makeVehicle(lane, z, dir, color, kind = 'car'){
+  const g = new THREE.Group(), paintM = std(color, { metalness: .6, roughness: .32 }), glass = std(0x101820, { metalness: .9, roughness: .08 });
+  const lamps = [], tails = [];
+  if (kind === 'lorry'){
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(1.7, 1.5, 1.5), paintM); cab.position.set(0, 1.15, 1.55);
+    const win = new THREE.Mesh(new THREE.BoxGeometry(1.5, .55, .05), glass); win.position.set(0, 1.5, 2.31);
+    const box = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.9, 3.6), std(0xe8e8e2, { roughness: .6 })); box.position.set(0, 1.35, -1.1);
+    g.add(cab, win, box);
+  } else {
+    const body = new THREE.Mesh(new THREE.BoxGeometry(1.6, .55, 3.6), paintM); body.position.y = .62;
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.4, .5, 1.9), glass); cabin.position.set(0, 1.12, -.15);
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(1.36, .06, 1.6), paintM); roof.position.set(0, 1.39, -.2);
+    g.add(body, cabin, roof);
+  }
+  const wheelG = new THREE.CylinderGeometry(.33, .33, .24, 16); wheelG.rotateZ(Math.PI/2); const wm = std(0x111111, { roughness: .9 });
+  for (const [x, zz] of [[-.78, 1.15], [.78, 1.15], [-.78, -1.15], [.78, -1.15]]){ const w = new THREE.Mesh(wheelG, wm); w.position.set(x, .33, kind === 'lorry' ? zz * 1.3 : zz); g.add(w); }
+  const front = kind === 'lorry' ? 2.32 : 1.81;
+  for (const x of [-.55, .55]){
+    const hl = new THREE.Mesh(new THREE.BoxGeometry(.32, .12, .04), new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff3d6, emissiveIntensity: 0 })); hl.position.set(x, .72, front); g.add(hl); lamps.push(hl);
+    const tl = new THREE.Mesh(new THREE.BoxGeometry(.3, .12, .04), new THREE.MeshStandardMaterial({ color: 0x550000, emissive: 0xff1a1a, emissiveIntensity: .3 })); tl.position.set(x, .78, kind === 'lorry' ? -2.92 : -1.81); g.add(tl); tails.push(tl);
+  }
+  g.traverse(o => { if (o.isMesh) o.castShadow = true; });
+  g.position.set(lane, .86, z); g.rotation.y = dir > 0 ? 0 : Math.PI; G.traffic.add(g);
+  cars.push({ g, dir, speed: 6, lamps, tails });
+}
+makeVehicle(12.8, 30, -1, 0xc81e1e); makeVehicle(12.8, 6, -1, 0xe5e7eb); makeVehicle(12.8, -24, -1, 0x2b2f36, 'lorry');
+makeVehicle(15.6, -40, 1, 0x2563eb); makeVehicle(15.6, -8, 1, 0xf59e0b); makeVehicle(15.6, 22, 1, 0x6b7280);
+
+/* =====================================================================
+   16. STATE, RULES, MLR
+   ===================================================================== */
+const num = v => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v))) ? null : Number(v);
+const live = { row: null, ai: {}, history: [], actuator: null, prediction: null, model: null, demo: false };
+let mode = 'connecting', replayIdx = 0, playing = false, playTimer = 0, selected = null, cur = {};
+const sim = { soil: 45, rain: 10, tilt: 1, vib: 4 };
+const layer = { labels: true, data: true, heat: true, section: false, weather: true, traffic: true };
+const state = { act: { src: 'none', light: 'UNKNOWN', barrier: 'UNKNOWN', buzzer: false, voice: false }, level: 'UNKNOWN', move: null, disturbed: null };
+function normRow(r){ if (!r) return null; return { id: r.id, created_at: r.created_at, device_id: r.device_id, risk_level: r.risk_level, sensor_status: r.sensor_status,
+  soil: num(r.soil_pct), rain: num(r.rain_pct), rain_wet: r.rain_wet ?? null, vib: num(r.vib_last_60s), tilt: num(r.tilt_deg),
+  ax: num(r.accel_x_g), ay: num(r.accel_y_g), az: num(r.accel_z_g), temp: num(r.temperature), hum: num(r.humidity) }; }
+function ruleLevel(d){
+  const { soil, rain, vib, tilt } = d;
+  if (vib != null && vib >= TH.vibHigh && rain != null && rain >= TH.rainHigh) return 'HIGH_RISK';
+  if (tilt != null && tilt >= TH.tiltHigh) return 'HIGH_RISK';
+  if (tilt != null && tilt >= TH.tiltWarn) return 'WARNING';
+  if ((vib != null && vib >= TH.vibWarn) || (soil != null && rain != null && soil >= TH.soilWarn && rain >= TH.rainWarn)) return 'WARNING';
+  if (soil == null || rain == null || vib == null || tilt == null) return 'UNKNOWN';
+  return 'NORMAL';
+}
+function mlr(d, m = live.model){
+  if (!m || ![m.intercept, m.coef_soil, m.coef_rain, m.coef_tilt, m.coef_vibration].every(v => Number.isFinite(Number(v)))) return null;
+  if ([d.soil, d.rain, d.tilt, d.vib].some(v => v == null)) return null;
+  return Number(m.intercept) + m.coef_soil * d.soil + m.coef_rain * d.rain + m.coef_tilt * d.tilt + m.coef_vibration * d.vib;
+}
+// STARTER forecaster (untrained) – identical to lib/starter_forecast.dart. Used only when no MLR model is active.
+function starter(d, histNewestFirst){
+  if (d.tilt == null) return null;
+  let trend = 0; const t0 = Date.parse(d.created_at ?? '');
+  if (Number.isFinite(t0) && histNewestFirst?.length){
+    const xs = [], ys = [];
+    for (const r of histNewestFirst){ const t = Date.parse(r.created_at ?? ''); if (!Number.isFinite(t) || r.tilt == null) continue; const age = (t0 - t) / 1000; if (age < 0) continue; if (age > 300) break; xs.push(-age); ys.push(r.tilt); }
+    if (xs.length >= 4 && Math.max(...xs) - Math.min(...xs) >= 60){
+      const mx = xs.reduce((a, b) => a + b) / xs.length, my = ys.reduce((a, b) => a + b) / ys.length; let sxy = 0, sxx = 0;
+      xs.forEach((x, i) => { sxy += (x - mx) * (ys[i] - my); sxx += (x - mx) ** 2; });
+      if (sxx > 0) trend = clamp(sxy / sxx * 600, -2, 4);
+    }
+  }
+  const drift = .012 * Math.max((d.soil ?? 0) - 50, 0) + .006 * Math.max((d.rain ?? 0) - 40, 0) + .009 * (d.vib ?? 0);
+  return Math.max(0, d.tilt + .6 * trend + drift);
+}
+const ageSec = r => { const t = Date.parse(r?.created_at ?? ''); return Number.isFinite(t) ? (Date.now() - t) / 1000 : null; };
+const levelColor = l => ({ HIGH_RISK: C.high, WARNING: C.warn, NORMAL: C.ok }[l] ?? C.grey);
+const isLiveLike = () => mode === 'live' || mode === 'demo';
+const fresh = () => !isLiveLike() || (ageSec(cur) ?? 1e9) <= TH.staleSec;
+function current(){
+  if (mode === 'sim') return { ...sim, rain_wet: sim.rain > 30, created_at: new Date().toISOString(), sim: true };
+  if (mode === 'replay' && live.history.length) return live.history[replayIdx];
+  return live.row ?? {};
+}
+// Tilt change over the last 10 minutes (reading ~600 s earlier, within 90 s). hist is newest-first.
+function tenMinChange(hist, idx){
+  const r = hist[idx]; if (!r || r.tilt == null) return null; const t0 = Date.parse(r.created_at ?? ''); if (!Number.isFinite(t0)) return null;
+  let best = null, bd = 1e12;
+  for (let k = idx + 1; k < hist.length; k++){ const q = hist[k], t = Date.parse(q.created_at ?? ''); if (!Number.isFinite(t) || q.tilt == null) continue;
+    const dt = Math.abs((t0 - t) - 600000); if (dt < bd){ bd = dt; best = q; } if (t0 - t > 700000) break; }
+  return best && bd <= 90000 ? r.tilt - best.tilt : null;
+}
+// A large step straight after a data gap is far more likely a disturbed / re-installed sensor than slope movement.
+function disturbedInfo(hist, idx){
+  const r = hist[idx], p = hist[idx + 1]; if (!r || !p || r.tilt == null || p.tilt == null) return null;
+  const gap = (Date.parse(r.created_at ?? '') - Date.parse(p.created_at ?? '')) / 1000, jump = r.tilt - p.tilt;
+  return Number.isFinite(gap) && gap >= TH.disturbGap && Math.abs(jump) >= TH.disturbJump ? { gap, jump } : null;
+}
+function systemState(){
+  if (mode === 'sim') return 'SCENARIO'; if (mode === 'replay') return 'REPLAY'; if (!live.row) return 'NO DATA';
+  if (!fresh()) return 'OFFLINE';
+  if ([cur.soil, cur.rain, cur.tilt, cur.vib].some(v => v == null)) return 'FAULT';
+  return 'ONLINE';
+}
+function sensorStatus(key){
+  if (key === 'cam') return 'NOT VERIFIED';
+  const v = key === 'climate' ? (cur.temp ?? cur.hum ?? null) : cur[key];
+  if (v == null) return 'NO DATA';
+  if (!fresh()) return 'STALE';
+  const alert = (key === 'soil' && v >= TH.soilWarn) || (key === 'rain' && v >= TH.rainWarn) || (key === 'vib' && v >= TH.vibWarn) || (key === 'tilt' && v >= TH.tiltWarn);
+  return alert ? 'ALERT' : 'OK';
+}
+const statusColor = s => ({ OK: C.ok, ALERT: C.high, 'NO DATA': C.high, STALE: C.warn }[s] ?? C.grey);
+function forecast(){
+  if (mode === 'sim') { const p = mlr(cur); if (p != null) return { value: p, source: 'scenario' }; const q = starter(cur, null); return { value: q, source: q == null ? 'none' : 'starter' }; }
+  if (mode === 'replay') {
+    const p = mlr(cur); const t0 = Date.parse(cur.created_at ?? ''); let actual = null;
+    if (Number.isFinite(t0)) { let best = 1e9; for (const r of live.history){ const dt = Math.abs(Date.parse(r.created_at) - (t0 + 600000)); if (dt < best && dt <= 60000 && r.tilt != null){ best = dt; actual = r.tilt; } } }
+    if (p != null) return { value: p, source: 'replay', actual };
+    const q = starter(cur, live.history.slice(replayIdx)); return { value: q, source: q == null ? 'none' : 'starter', actual };
+  }
+  const P = live.prediction; const issued = Date.parse(P?.issued_at ?? '');
+  if (P && Number.isFinite(issued) && Date.now() - issued < 15 * 60000 && num(P.predicted_tilt_deg) != null) return { value: num(P.predicted_tilt_deg), source: 'server', due: P.due_at, actual: num(P.actual_tilt_deg) };
+  const p = mlr(cur); if (p != null) return { value: p, source: 'preview' };
+  const q = starter(cur, live.history); return { value: q, source: q == null ? 'none' : 'starter' };
+}
+function actuatorState(level){
+  if (mode === 'sim' || fail.active){
+    const L = fail.active ? 'HIGH_RISK' : level;
+    return { src: 'simulated', light: { NORMAL: 'GREEN', WARNING: 'YELLOW', HIGH_RISK: 'RED' }[L] ?? 'UNKNOWN', barrier: L === 'HIGH_RISK' ? 'CLOSED' : 'OPEN', buzzer: L === 'WARNING' || L === 'HIGH_RISK', voice: L === 'HIGH_RISK' };
+  }
+  const a = live.actuator, t = Date.parse(a?.recorded_at ?? ''), age = (Date.now() - t) / 1000;
+  if (isLiveLike() && a && Number.isFinite(age) && age >= -60 && age <= TH.actStaleSec)
+    return { src: live.demo ? 'demo' : 'reported', light: a.traffic_light ?? 'UNKNOWN', barrier: a.barrier ?? 'UNKNOWN', buzzer: a.buzzer_on === true, voice: a.voice_on === true, servo: a.servo_angle_deg, age };
+  return { src: 'none', light: 'UNKNOWN', barrier: 'UNKNOWN', buzzer: false, voice: false };
+}
+
+/* =====================================================================
+   17. REFRESH – push data into scene and panels
+   ===================================================================== */
+let lastHeat = '';
+function setTxt(id, text, color){ const el = $(id); el.textContent = text; el.style.color = color == null ? '' : hex(color); }
+function refresh(){
+  cur = current();
+  const sys = systemState(), hIdx = mode === 'replay' ? replayIdx : 0, useHist = mode !== 'sim' && live.history.length > 0;
+  const mv = useHist ? tenMinChange(live.history, hIdx) : null, dist = useHist ? disturbedInfo(live.history, hIdx) : null;
+  const moving = !dist && mv != null && Math.abs(mv) > TH.moveNoise;
+  let rule = ruleLevel(cur); if (moving && rule === 'NORMAL') rule = 'WARNING';
+  state.move = mv; state.disturbed = dist;
+  const dev = mode === 'sim' ? 'N/A' : sys === 'OFFLINE' ? 'OFFLINE' : (cur.risk_level ?? 'UNKNOWN').toString().toUpperCase();
+  const aiRaw = isLiveLike() ? (live.ai.ai_risk_level ?? 'PENDING').toString().toUpperCase() : 'N/A';
+  const aiOk = ['NORMAL', 'WARNING', 'HIGH_RISK'].includes(aiRaw) && fresh();
+  state.level = mode === 'sim' ? rule : (['NORMAL','WARNING','HIGH_RISK'].includes(dev) ? dev : rule);
+  // terrain wetness + risk zone colour (AI when valid, rule in scenario)
+  const zoneLevel = mode === 'sim' ? rule : aiOk ? aiRaw : 'UNKNOWN';
+  const wet = clamp(((cur.soil ?? 30) - 30) / 60, 0, 1), zoneCol = new THREE.Color(levelColor(zoneLevel));
+  const key = `${layer.heat}|${zoneLevel}|${Math.round(wet * 30)}|${fail.active}`;
+  if (key !== lastHeat){ recolorTerrain(wet, layer.heat ? zoneCol : null, fail.active ? 1 : 0); lastHeat = key; }
+  footMat.color.copy(zoneCol); slipMat.color.copy(zoneCol); footprint.visible = layer.heat;
+  // weather from rain plate
+  weatherK = layer.weather ? clamp((cur.rain ?? 0) / 100, 0, 1) : 0; applyEnvironment();
+  rainGeo.setDrawRange(0, Math.round(RAIN_N * weatherK * (weatherK > .08 ? 1 : 0)) * 2);
+  waterMat.opacity = clamp((cur.rain ?? 0) / 100, 0, 1) * .85;
+  roadMat.roughness = lerp(.82, .2, sm(weatherK, .15, .7)); terrainMat.roughness = lerp(.95, .7, weatherK);
+  // tilt stake + forecast ghost + crack
+  const tilt = cur.tilt; tiltPivot.rotation.z = -d2r(clamp(tilt ?? 0, -30, 30));
+  const fc = forecast(); ghostPivot.visible = fc.value != null; if (fc.value != null) ghostPivot.rotation.z = -d2r(clamp(fc.value, -30, 30));
+  const open = 1 + clamp((tilt ?? 0) / TH.tiltHigh, 0, 1.5) * 1.6; crack.geometry.dispose(); crack.geometry = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(crackPts), 90, .07 * open, 5);
+  // sensor status LEDs
+  for (const [id, k] of [['S1','rain'],['S2','soil'],['S3','tilt'],['S4','vib']]){ const s = sensorStatus(k); statusMeshes[id].material.emissive.setHex(statusColor(s)); statusMeshes[id].material.emissiveIntensity = 3; labels[id].element.classList.toggle('alert', s !== 'OK'); }
+  labels.J1.element.classList.toggle('alert', tilt != null && tilt >= TH.tiltHigh);
+  stationLed.material.emissive.setHex({ ONLINE: 0x22e08f, OFFLINE: 0xfbbf24, FAULT: 0xff2d40 }[sys] ?? 0x8b7cf6); stationLed.material.emissiveIntensity = 3;
+  // actuators
+  state.act = actuatorState(rule);
+  // ---- panels ----
+  setTxt('devRisk', dev.replaceAll('_', ' '), levelColor(dev)); setTxt('ruleRisk', rule.replaceAll('_', ' '), levelColor(rule));
+  setTxt('moveVal', dist ? 'DISTURBED?' : mv == null ? '—' : `${mv >= 0 ? '+' : ''}${mv.toFixed(2)}°${moving ? ' MOVING' : ''}`, dist ? C.warn : moving ? C.warn : mv == null ? C.grey : C.ok);
+  setTxt('aiRisk', aiRaw.replaceAll('_', ' '), aiOk ? levelColor(aiRaw) : C.grey);
+  setTxt('tiltNow', tilt == null ? '—' : tilt.toFixed(1) + '°', levelColor(ruleLevel({ ...cur, soil: 0, rain: 0, vib: 0 })));
+  setTxt('tiltPred', fc.value == null ? '—' : fc.value.toFixed(1) + '°');
+  $('gNow').style.left = `${clamp((tilt ?? 0) / 8, 0, 1) * 100}%`;
+  $('gPred').style.display = fc.value == null ? 'none' : ''; $('gPred').style.left = `${clamp((fc.value ?? 0) / 8, 0, 1) * 100}%`;
+  const M = live.model;
+  const mtxt = M ? `MLR ${M.version ?? ''} · MAE ${num(M.mae)?.toFixed(2) ?? '—'}° vs baseline ${num(M.baseline_mae)?.toFixed(2) ?? '—'}°` : 'STARTER forecast · trend + hand-set rules · NOT trained on your data';
+  const stxt = { server: `Saved forecast · due ${fmtTime(fc.due)}${fc.actual != null ? ` · actual ${fc.actual.toFixed(1)}°` : ''}`, preview: 'Preview from active model (not saved)', scenario: 'Scenario forecast from active model', replay: fc.actual != null ? `Actual 10 min later: ${fc.actual.toFixed(1)}°` : 'No reading 10 min later in loaded history', starter: fc.actual != null ? `Actual 10 min later: ${fc.actual.toFixed(1)}°` : 'Replaced automatically when a trained MLR is activated', none: 'No tilt reading' }[fc.source];
+  $('modelNote').textContent = [mtxt, stxt].filter(Boolean).join(' · ');
+  $('predLab').textContent = fc.source === 'none' ? 't + 10 min (no model)' : 't + 10 min';
+  const A = state.act, lightOn = k => A.light === k;
+  $('tlR').classList.toggle('on', lightOn('RED')); $('tlY').classList.toggle('on', lightOn('YELLOW')); $('tlG').classList.toggle('on', lightOn('GREEN'));
+  setTxt('actBarrier', A.src === 'none' ? 'NOT REPORTED' : A.barrier, A.barrier === 'CLOSED' ? C.high : A.src === 'none' ? C.grey : C.ok);
+  setTxt('actSound', A.src === 'none' ? 'NOT REPORTED' : `${A.buzzer ? 'ON' : 'off'} · ${A.voice ? 'ON' : 'off'}`, A.buzzer || A.voice ? C.warn : null);
+  $('actNote').textContent = { reported: `ESP32 telemetry · ${Math.round(A.age)} s ago${A.servo != null ? ` · servo ${A.servo}°` : ''}`, demo: 'Demo telemetry', simulated: 'Simulated response (proposal scenes) – not hardware', none: 'No actuator telemetry in the last 45 s' }[A.src];
+  // top bar + banner
+  const modeTxt = { live: 'LIVE', replay: 'REPLAY', sim: 'SCENARIO', demo: 'DEMO DATA', connecting: 'WAITING FOR DATA' }[mode];
+  const modeCol = { live: C.ok, replay: C.accent, sim: C.warn, demo: C.warn, connecting: C.grey }[mode];
+  $('modeText').textContent = modeTxt; $('modeDot').style.background = hex(modeCol); $('modeDot').style.color = hex(modeCol);
+  setTxt('sysChip', `SYSTEM ${sys}`, { ONLINE: C.ok, OFFLINE: C.warn, FAULT: C.high }[sys] ?? C.grey);
+  const btxt = fail.active ? 'SIMULATED SLOPE FAILURE · illustration only, not sensor evidence' : mode === 'sim' ? 'SCENARIO MODE · simulated inputs and actuator response' :
+    mode === 'demo' ? 'DEMO DATA · open inside the SmartSlope app for live readings' : sys === 'OFFLINE' ? `OFFLINE · no reading for over ${TH.staleSec} s – not showing NORMAL` : sys === 'FAULT' ? 'SENSOR FAULT · a required channel is missing – not showing NORMAL' :
+    dist ? `SENSOR DISTURBED? Tilt jumped ${dist.jump.toFixed(1)}° after a ${Math.round(dist.gap / 60)}-min data gap – check the installation (not treated as movement)` :
+    moving ? `MOVEMENT · tilt changed ${mv.toFixed(2)}° in 10 min (sensor noise ≤ ${TH.moveNoise.toFixed(2)}°)` : '';
+  $('banner').textContent = btxt; $('banner').classList.toggle('show', !!btxt); $('banner').style.color = hex(fail.active || sys === 'FAULT' ? C.high : C.warn);
+  updateAge(); drawSpark(fc); renderInspector(); renderList(); updateSimOut(fc, rule);
+}
+function updateAge(){
+  const chip = $('ageChip');
+  if (mode === 'sim'){ chip.textContent = 'Simulated values'; chip.style.color = ''; return; }
+  if (mode === 'replay'){ chip.textContent = fmtTime(cur.created_at); chip.style.color = ''; return; }
+  const a = ageSec(cur); chip.textContent = a == null ? 'No timestamp' : `Last reading ${a < 90 ? Math.round(a) + ' s' : a < 5400 ? Math.round(a / 60) + ' min' : Math.round(a / 3600) + ' h'} ago`;
+  chip.style.color = a != null && a > TH.staleSec ? hex(C.warn) : '';
+}
+const fmtTime = t => { const d = new Date(t); return isNaN(d) ? '—' : d.toLocaleString([], { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }); };
+function drawSpark(fc){
+  const cv = $('spark'), g = cv.getContext('2d'), W = cv.width, H = cv.height; g.clearRect(0, 0, W, H);
+  const rows = [...live.history].reverse(); if (rows.length < 2){ g.fillStyle = '#93a8bb'; g.font = '20px system-ui'; g.fillText('Tilt trend appears when history loads', 6, 48); return; }
+  const y = v => H - 6 - clamp(v, 0, 8) / 8 * (H - 12), W2 = W * .86;
+  for (const [v, c] of [[TH.tiltWarn, '#fbbf24'], [TH.tiltHigh, '#f43f5e']]){ g.strokeStyle = c + '99'; g.setLineDash([6, 6]); g.beginPath(); g.moveTo(0, y(v)); g.lineTo(W, y(v)); g.stroke(); }
+  g.setLineDash([]); g.strokeStyle = '#e2e8f0'; g.lineWidth = 3; g.beginPath(); let started = false, lastX = 0, lastY = 0;
+  rows.forEach((r, i) => { if (r.tilt == null){ started = false; return; } const X = i / (rows.length - 1) * W2; if (!started){ g.moveTo(X, y(r.tilt)); started = true; } else g.lineTo(X, y(r.tilt)); lastX = X; lastY = y(r.tilt); });
+  g.stroke();
+  if (fc?.value != null && mode !== 'replay'){ g.strokeStyle = '#c4b5fd'; g.setLineDash([5, 5]); g.beginPath(); g.moveTo(lastX, lastY); g.lineTo(W - 8, y(fc.value)); g.stroke(); g.setLineDash([]); g.fillStyle = '#c4b5fd'; g.beginPath(); g.arc(W - 8, y(fc.value), 6, 0, 7); g.fill(); }
+  if (mode === 'replay'){ const X = (rows.length - 1 - replayIdx) / (rows.length - 1) * W2; g.fillStyle = '#fff'; g.fillRect(X - 1.5, 0, 3, H); }
+}
+
+/* =====================================================================
+   18. INSPECTOR + JUNCTION LIST
+   ===================================================================== */
+const fmt = (v, u, d = 1) => v == null ? 'Not available' : `${Number(v).toFixed(d)}${u}`;
+function rowsFor(id){
+  const S = k => { const s = sensorStatus(k); return `<span style="color:${hex(statusColor(s))}">${s}</span>`; }, A = state.act, rep = v => A.src === 'none' ? 'NOT REPORTED' : v;
+  const fc = forecast();
+  switch (INFO[id].field){
+    case 'rain': return [['Rain plate', fmt(cur.rain, '%', 0)], ['rain_wet', cur.rain_wet == null ? 'unknown' : String(cur.rain_wet)], ['Status', S('rain')]];
+    case 'soil': return [['Soil moisture', fmt(cur.soil, '%', 0)], ['Status', S('soil')]];
+    case 'tilt': return [['Tilt now', fmt(cur.tilt, '°')], ['10-min change', state.disturbed ? 'Disturbed sensor?' : state.move == null ? '—' : `${state.move >= 0 ? '+' : ''}${state.move.toFixed(2)}° (noise ≤ 0.30°)`], ['Forecast t+10', fc.value == null ? 'Unavailable' : fc.value.toFixed(2) + '°' + (fc.source === 'starter' ? ' (starter, untrained)' : ' (MLR)')], ['Accel X / Y / Z', [cur.ax, cur.ay, cur.az].map(v => v == null ? '—' : v.toFixed(2)).join(' / ') + ' g'], ['Status', S('tilt')]];
+    case 'vib': return [['Events / 60 s', fmt(cur.vib, '', 0)], ['Status', S('vib')]];
+    case 'climate': return [['Temperature', fmt(cur.temp, ' °C')], ['Humidity', fmt(cur.hum, '%', 0)], ['Status', S('climate')]];
+    case 'cam': return [['Status', 'NOT VERIFIED'], ['Open', 'Click opens the camera / evidence panel']];
+    case 'crack': return [['Tilt at head', fmt(cur.tilt, '°')]];
+    case 'drain': return [['Expected flow', cur.rain == null ? 'unknown' : cur.rain >= TH.rainWarn ? 'HIGH' : cur.rain > 10 ? 'Moderate' : 'Dry']];
+    case 'road': return [['Barrier', rep(A.barrier)], ['Traffic light', rep(A.light)]];
+    case 'zone': return [['Colour source', mode === 'sim' ? 'Scenario rule' : 'Latest valid AI category'], ['Stability calculation', 'Not part of SmartSlope']];
+    case 'barrier': return [['Barrier', rep(A.barrier)], ['Servo angle', A.servo != null ? A.servo + '°' : '—'], ['Source', A.src]];
+    case 'light': return [['Light', rep(A.light)], ['Source', A.src]];
+    case 'buzzer': return [['Buzzer', rep(A.buzzer ? 'ON' : 'OFF')], ['Source', A.src]];
+    case 'voice': return [['Voice', rep(A.voice ? 'PLAYING' : 'OFF')], ['Source', A.src]];
+    case 'gateway': return [['System', systemState()], ['Device', cur.device_id ?? live.row?.device_id ?? '—'], ['Channels reporting', `${['soil','rain','vib','tilt'].filter(k => cur[k] != null).length} / 4`]];
+    case 'uplink': return [['Data age', ageSec(cur) == null ? '—' : `${Math.round(ageSec(cur))} s`], ['Link', fresh() ? 'OK' : 'OFFLINE']];
+    case 'cloud': return [['Rows loaded', String(live.history.length)], ['Latest id', String(live.row?.id ?? '—')]];
+    case 'ai': { const M = live.model; return [['Forecaster', M ? `MLR ${M.version ?? 'active'}` : 'Starter (untrained)'], ['MAE / RMSE', M ? `${num(M.mae)?.toFixed(2) ?? '—'} / ${num(M.rmse)?.toFixed(2) ?? '—'}°` : '—'], ['Baseline MAE', M ? `${num(M.baseline_mae)?.toFixed(2) ?? '—'}°` : '—'], ['Groq', `${live.ai.ai_risk_level ?? 'PENDING'} · ${live.ai.ai_data_quality ?? '—'}`]]; }
+    case 'event': return [['Source', 'Recorded Supabase event'], ['Position', 'Illustrative pin'], ['Evidence', 'Click opens photos / video']];
+    default: return [];
+  }
+}
+function renderInspector(){
+  const el = $('tab-detail');
+  if (!selected || !INFO[selected]){ el.innerHTML = `<div class="title">Click any junction</div><p class="para">Every labelled item is a <b>junction</b> of the slope, the sensor network or the warning chain. Click it for live values, why it is placed there and what to watch.</p><p class="para">Try <b>▶ Guided tour</b> for a 60-second walkthrough.</p>`; return; }
+  const I = INFO[selected];
+  el.innerHTML = `<span class="code">${selected.startsWith('E|') ? 'EVENT' : selected}</span><span class="note">${I.g}</span><div class="title">${I.title}</div><div class="type">${I.type}</div>
+    ${rowsFor(selected).map(([k, v]) => `<div class="kv"><span>${k}</span><span>${v}</span></div>`).join('')}
+    <p class="para"><b>Why here:</b> ${I.why}</p>${I.watch ? `<p class="para"><b>Watch:</b> ${I.watch}</p>` : ''}
+    <div class="btnrow"><button id="flyBtn">◎ Fly to</button><button id="clearSel">Clear</button></div>`;
+  $('flyBtn').onclick = () => flyToObject(selected); $('clearSel').onclick = () => select(null);
+}
+function itemStatus(id){
+  const f = INFO[id].field, A = state.act;
+  if (['rain','soil','tilt','vib','climate'].includes(f)) return statusColor(sensorStatus(f));
+  if (f === 'light' || f === 'road') return A.src === 'none' ? C.grey : ({ GREEN: C.ok, YELLOW: C.warn, RED: C.high }[A.light] ?? C.grey);
+  if (f === 'barrier') return A.src === 'none' ? C.grey : A.barrier === 'CLOSED' ? C.high : C.ok;
+  if (f === 'gateway' || f === 'uplink') return { ONLINE: C.ok, OFFLINE: C.warn, FAULT: C.high }[systemState()] ?? C.grey;
+  if (f === 'event') return id.includes('high_risk') ? C.high : C.warn;
+  if (f === 'ai') return live.model ? C.ok : C.grey;
+  return C.grey;
+}
+let listSig = '';
+function renderList(){
+  const ids = Object.keys(INFO), sig = ids.map(i => i + itemStatus(i)).join() + selected; if (sig === listSig) return; listSig = sig;
+  let html = '', g = '';
+  for (const id of ids){ if (INFO[id].g !== g){ g = INFO[id].g; html += `<div class="group-h">${g.toUpperCase()}</div>`; }
+    html += `<button class="jl ${selected === id ? 'on' : ''}" data-id="${id}"><span class="code">${id.startsWith('E|') ? 'EV' : id}</span>${INFO[id].title}<i class="st" style="background:${hex(itemStatus(id))}"></i></button>`; }
+  $('tab-list').innerHTML = html; $('tab-list').querySelectorAll('.jl').forEach(b => b.onclick = () => { stopTour(); select(b.dataset.id, true); showTab('detail'); });
+}
+function showTab(t){ document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === t)); $('tab-detail').style.display = t === 'detail' ? '' : 'none'; $('tab-list').style.display = t === 'list' ? '' : 'none'; }
+document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => showTab(b.dataset.tab));
+function select(id, fly = false){
+  if (selected && labels[selected]) labels[selected].element.classList.remove('sel');
+  selected = id; if (id && labels[id]) labels[id].element.classList.add('sel');
+  listSig = ''; renderInspector(); renderList(); showTab('detail');
+  if (id && fly) flyToObject(id);
+  if (id) try { window.parent?.postMessage({ type: 'smartslope-twin-select', id, title: INFO[id]?.title }, location.origin); } catch (_) {}
+}
+
+/* =====================================================================
+   19. CAMERA VIEWS, FLY-TO, GUIDED TOUR
+   ===================================================================== */
+const VIEWS = {
+  overview: [[38, 24, 40], [2, 4, 0]], crest: [[-27, 20, 14], [-11, 11, 0]], station: [[-9, 15.5, -3], [-14.8, 13.2, -10]],
+  road: [[24, 6, 30], [13, 2, 12]], section: [[2, 8, 40], [2, 4, 0]], network: [[14, 30, 26], [2, 14, -14]], top: [[8, 53, .1], [0, 0, 0]],
+};
+let fly = null;
+function flyTo(pos, target, dur = 1.3){ fly = { p0: camera.position.clone(), t0: controls.target.clone(), p1: new THREE.Vector3(...pos), t1: new THREE.Vector3(...target), k: 0, dur }; }
+function flyToObject(id){ const l = labels[id]; if (!l) return; const p = new THREE.Vector3(); l.parent.getWorldPosition(p); const dir = camera.position.clone().sub(controls.target).normalize(); flyTo(p.clone().addScaledVector(dir, 13).toArray(), p.toArray()); }
+function setView(v){ if (v === 'section' && !layer.section) toggleLayer('section'); if (v !== 'section' && layer.section) toggleLayer('section'); flyTo(...VIEWS[v]); }
+document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => { stopTour(); setView(b.dataset.view); });
+const TOUR = [
+  ['overview', null, 'The monitored slope', 'Engineered cut slope above a road, with drains, a berm and a toe wall. Everything labelled is a junction you can click.'],
+  ['crest', 'J1', 'Where failure starts', 'The crest and tension crack. Rain enters here first; the MPU6050 stake (S3) watches for rotation.'],
+  [null, 'S3', 'MPU6050 tilt + forecast', 'The stake leans by the measured tilt. The violet ghost shows the MLR prediction 10 minutes ahead.'],
+  ['station', 'N1', 'Dry-area station', 'ESP32-C6, DHT11 shield, solar panel and antenna. Local rules keep working if Wi-Fi is lost.'],
+  [null, 'S2', 'Soil moisture', 'In the infiltration zone of the upper face. The turf darkens as moisture rises.'],
+  ['road', 'A2', 'Warning chain', 'Traffic light, SG90 barrier, buzzer and voice. Shown only from real actuator telemetry.'],
+  [null, 'S5', 'ESP32-CAM', 'Watches the whole face for before/after photos linked to incidents.'],
+  ['network', 'N4', 'Data and AI', 'Readings flow to Supabase; MLR forecasts tilt, Groq explains; the dashboard updates in real time.'],
+];
+let tour = null;
+function runTourStep(){
+  if (!tour) return; const step = TOUR[tour.i]; if (!step){ stopTour(); return; }
+  const [view, id, title, text] = step; if (view) setView(view);
+  if (id) setTimeout(() => { if (tour) select(id, !view); }, view ? 900 : 0);
+  $('caption').innerHTML = `<b>${tour.i + 1}/${TOUR.length} · ${title}</b>${text}`; $('caption').classList.add('show');
+  tour.t = setTimeout(() => { if (tour){ tour.i++; runTourStep(); } }, 6000);
+}
+function stopTour(){ if (!tour) return; clearTimeout(tour.t); tour = null; $('caption').classList.remove('show'); $('tourBtn').classList.remove('on'); $('tourBtn').textContent = '▶ Guided tour'; }
+$('tourBtn').onclick = () => { if (tour){ stopTour(); return; } tour = { i: 0 }; $('tourBtn').classList.add('on'); $('tourBtn').textContent = '■ Stop tour'; runTourStep(); };
+
+/* =====================================================================
+   20. LAYERS, ENVIRONMENT, TIMELINE, WHAT-IF, TOOLS
+   ===================================================================== */
+const sectionPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
+function toggleLayer(k){ layer[k] = !layer[k]; document.querySelectorAll(`[data-layer="${k}"]`).forEach(b => b.classList.toggle('on', layer[k])); applyLayers(); lastHeat = ''; refresh(); }
+function applyLayers(){
+  labelRenderer.domElement.style.display = layer.labels ? '' : 'none';
+  G.data.visible = layer.data; G.section.visible = layer.section; G.weather.visible = layer.weather; G.traffic.visible = layer.traffic;
+  renderer.clippingPlanes = layer.section ? [sectionPlane] : []; clipLabels(true);
+}
+function clipLabels(force){ for (const l of Object.values(labels)){ const p = new THREE.Vector3(); l.getWorldPosition(p); const c = layer.section && p.z > .3; if (force || c !== l.userData.clipped){ l.userData.clipped = c; l.element.style.opacity = c ? 0 : 1; l.element.style.pointerEvents = c ? 'none' : 'auto'; } } }
+document.querySelectorAll('[data-layer]').forEach(b => b.onclick = () => toggleLayer(b.dataset.layer));
+document.querySelectorAll('[data-tod]').forEach(b => b.onclick = () => { todMode = b.dataset.tod; lastEnvSig = ''; applyEnvironment(); });
+const tl = $('timeline');
+function setupTimeline(){
+  const n = live.history.length; tl.max = Math.max(0, n - 1); if (mode !== 'replay') tl.value = tl.max;
+  $('tlabel').textContent = n ? (mode === 'replay' ? `${fmtTime(cur.created_at)} · ${n - replayIdx}/${n}` : `${n} readings · drag to replay`) : 'No history loaded';
+}
+tl.oninput = () => { if (!live.history.length) return; replayIdx = live.history.length - 1 - Number(tl.value); if (replayIdx === 0 && !playing){ goLive(); return; } mode = 'replay'; $('liveBtn').classList.remove('on'); refresh(); setupTimeline(); };
+function goLive(){ playing = false; $('playBtn').textContent = '▶'; mode = live.row ? (live.demo ? 'demo' : 'live') : 'connecting'; $('liveBtn').classList.add('on'); $('whatif').classList.remove('open'); $('whatifBtn').classList.remove('on'); refresh(); setupTimeline(); }
+$('liveBtn').onclick = goLive;
+$('playBtn').onclick = () => { if (!live.history.length) return; playing = !playing; $('playBtn').textContent = playing ? '❚❚' : '▶';
+  if (playing){ if (mode !== 'replay' || replayIdx === 0) replayIdx = live.history.length - 1; mode = 'replay'; $('liveBtn').classList.remove('on'); playTimer = 0; refresh(); setupTimeline(); } };
+const sliders = { soil: ['sSoil', 'oSoil', '%'], rain: ['sRain', 'oRain', '%'], tilt: ['sTilt', 'oTilt', '°'], vib: ['sVib', 'oVib', ''] };
+function syncSliders(){ for (const [k, [s, o, u]] of Object.entries(sliders)){ $(s).value = sim[k]; $(o).textContent = sim[k] + u; } }
+for (const [k, [s, o, u]] of Object.entries(sliders)) $(s).oninput = () => { sim[k] = Number($(s).value); $(o).textContent = sim[k] + u; mode = 'sim'; $('liveBtn').classList.remove('on'); refresh(); };
+syncSliders();
+const enterSim = v => { Object.assign(sim, v); syncSliders(); mode = 'sim'; playing = false; $('liveBtn').classList.remove('on'); $('whatif').classList.add('open'); $('whatifBtn').classList.add('on'); refresh(); };
+$('whatifBtn').onclick = () => { const o = !$('whatif').classList.contains('open'); $('whatif').classList.toggle('open', o); $('whatifBtn').classList.toggle('on', o); };
+$('simLive').onclick = () => { const r = live.row ?? {}; enterSim({ soil: Math.round(r.soil ?? 45), rain: Math.round(r.rain ?? 0), tilt: +(r.tilt ?? 0).toFixed(1), vib: Math.round(r.vib ?? 0) }); };
+$('simNormal').onclick = () => enterSim({ soil: 35, rain: 0, tilt: 1.2, vib: 3 });
+$('simWarn').onclick = () => enterSim({ soil: 72, rain: 66, tilt: 3.6, vib: 18 });
+$('simHigh').onclick = () => enterSim({ soil: 85, rain: 80, tilt: 5.8, vib: 85 });
+$('simExit').onclick = goLive;
+function updateSimOut(fc, rule){
+  if (mode !== 'sim'){ $('simOut').textContent = 'Move a slider or pick a scene. The twin shows the rule result, the MLR forecast and the expected actuator response.'; return; }
+  $('simOut').innerHTML = `Rule: <span style="color:${hex(levelColor(rule))}">${rule.replaceAll('_', ' ')}</span> · Light ${state.act.light} · Barrier ${state.act.barrier} · ` +
+    (fc.value == null ? '<span style="color:#93a8bb">No forecast</span>' : `Forecast t+10: <span style="color:#c4b5fd">${fc.value.toFixed(2)}°</span>${fc.source === 'starter' ? ' <span style="color:#93a8bb">(starter, untrained)</span>' : ' (MLR)'}`);
+}
+$('failBtn').onclick = () => { if (fail.active){ resetFailure(); return; } fail.active = true; fail.p = 0; G.fail.visible = true; lastHeat = ''; $('failBtn').textContent = '↺ Reset slope'; $('failBtn').classList.add('on'); refresh(); stopTour(); flyTo(...VIEWS.road); };
+$('shotBtn').onclick = () => { if(quality==='high')composer.render(); else renderer.render(scene,camera); const a = document.createElement('a'); a.download = `smartslope-site-twin-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.png`; a.href = renderer.domElement.toDataURL('image/png'); a.click(); };
+
+/* =====================================================================
+   21. PICKING
+   ===================================================================== */
+const ray = new THREE.Raycaster(), ptr = new THREE.Vector2(); let downAt = null;
+function visibleChain(o){ let v = true; o.traverseAncestors(a => { if (!a.visible) v = false; }); return v && o.visible !== false; }
+function pick(e){
+  const b = renderer.domElement.getBoundingClientRect(); ptr.set((e.clientX - b.left) / b.width * 2 - 1, -(e.clientY - b.top) / b.height * 2 + 1); ray.setFromCamera(ptr, camera);
+  const hits = ray.intersectObjects(pickables.filter(visibleChain), false);
+  for (const h of hits){ if (layer.section && h.point.z > .05) continue; return h.object.userData.id; } return null;
+}
+renderer.domElement.addEventListener('pointerdown', e => { downAt = [e.clientX, e.clientY]; stopTour(); });
+renderer.domElement.addEventListener('pointerup', e => { if (downAt && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) < 5) select(pick(e)); downAt = null; });
+let hoverT = 0; renderer.domElement.addEventListener('pointermove', e => { if (e.buttons || performance.now() - hoverT < 60) return; hoverT = performance.now(); renderer.domElement.style.cursor = pick(e) ? 'pointer' : 'grab'; });
+
+/* =====================================================================
+   22. DATA INPUT (Flutter) + recorded event pins + demo fallback
+   ===================================================================== */
+const eventMarkers = new Map();
+function updateEventPins(events){
+  const subset = Array.isArray(events) ? events.slice(0, 8).filter(e => Number.isFinite(Number(e.id)) && (e.type === 'warning' || e.type === 'high_risk')) : [];
+  const wanted = new Set(subset.map(e => `E|${e.type}|${e.id}`));
+  for (const [key, v] of eventMarkers){ if (wanted.has(key)) continue; G.events.remove(v.group); const at = pickables.indexOf(v.mesh); if (at >= 0) pickables.splice(at, 1); delete labels[key]; delete INFO[key]; eventMarkers.delete(key); }
+  subset.forEach((e, i) => {
+    const key = `E|${e.type}|${e.id}`; if (eventMarkers.has(key)) return;
+    const danger = e.type === 'high_risk', color = danger ? C.high : C.warn, x = -9 + (i % 4) * 4.6, z = -7 + Math.floor(i / 4) * 7.4;
+    const g = new THREE.Group(); g.position.copy(onSurface(faceX(x, z), z, .1));
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(.04, .04, 1.2, 8), std(color, { emissive: color, emissiveIntensity: .8 })); stem.position.y = .6;
+    const orb = new THREE.Mesh(new THREE.OctahedronGeometry(.32, 0), std(color, { emissive: color, emissiveIntensity: 2.2 })); orb.position.y = 1.4;
+    g.add(stem, orb); G.events.add(g);
+    INFO[key] = { g: 'Recorded events', title: `${danger ? 'High-risk' : 'Warning'} event #${e.id}`, type: 'Recorded Supabase event · illustrative position', field: 'event',
+      why: 'This ID comes from a real recorded row. The pin position is illustrative, not measured.', watch: `Status: ${e.status ?? 'unknown'} · ${fmtTime(e.started_at)}. Click to open photos/video.` };
+    pickable(key, orb); addLabel(key, g, new THREE.Vector3(0, 2, 0)); eventMarkers.set(key, { group: g, mesh: orb });
+  });
+  listSig = ''; renderList();
+}
+function ingest(p){
+  live.demo = !!p.demo; live.row = normRow(p);
+  live.ai = { ai_risk_level: p.ai_risk_level, ai_data_quality: p.ai_data_quality, ai_evaluated_at: p.ai_evaluated_at, ai_newer_readings: p.ai_newer_readings };
+  live.actuator = p.actuator || null; live.prediction = p.prediction || null;
+  live.model = (p.model && p.model.active !== false) ? p.model : null;
+  if (Array.isArray(p.history) && p.history.length) live.history = p.history.map(normRow).filter(Boolean);
+  else if (!live.history.length || live.history[0]?.id !== live.row.id) live.history = [live.row, ...live.history].slice(0, 120);
+  if (Array.isArray(p.events)) updateEventPins(p.events);
+  if (['connecting', 'live', 'demo'].includes(mode)) mode = live.demo ? 'demo' : 'live';
+  if (mode === 'replay') replayIdx = Math.min(replayIdx, live.history.length - 1);
+  refresh(); setupTimeline();
+}
+
+const zones3d = new Map();
+const zoneColors = {NORMAL:'#32bd69', WARNING:'#efb330', HIGH_RISK:'#e44760', UNKNOWN:'#a9a2be'};
+let showZoneOverlay = true, showZonePins = true;
+function paintZones(zones) {
+  const keep=new Set(zones.map(zone=>zone.id));
+  for (const [id,zone] of zones3d) {
+    if (keep.has(id)) continue;
+    zone.patch.geometry.dispose(); zone.patch.material.dispose(); scene.remove(zone.patch,zone.pin);
+    zone.pin.element.remove(); zones3d.delete(id);
+  }
+  for(const item of zones){
+    const {id,x,z,level,active,value}=item;
+    if(typeof id!=='string' || !Number.isFinite(x) || !Number.isFinite(z)) continue;
+    let zone=zones3d.get(id);
+    if(zone && (zone.x!==x || zone.z!==z)){
+      zone.patch.geometry.dispose(); zone.patch.material.dispose(); scene.remove(zone.patch,zone.pin);
+      zone.pin.element.remove(); zones3d.delete(id); zone=null;
+    }
+    const color=zoneColors[level] || zoneColors.UNKNOWN;
+    if(!zone){
+      const vertices=[x,surfaceY(x,z)+.26,z];
+      for(let i=0;i<=40;i++){
+        const angle=i*2*Math.PI/40, a=x+3.5*Math.cos(angle), b=z+4.2*Math.sin(angle);
+        vertices.push(a,surfaceY(a,b)+.26,b);
+      }
+      const indices=Array.from({length:40},(_,i)=>[0,i+1,i+2]).flat();
+      const geometry=new THREE.BufferGeometry();
+      geometry.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));
+      geometry.setIndex(indices);
+      const patch=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({color,transparent:true,opacity:.52,side:THREE.DoubleSide,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2}));
+      const element=document.createElement('button');
+      element.className='zone-marker';
+      element.addEventListener('pointerdown',event=>event.stopPropagation());
+      element.addEventListener('click',()=>window.parent.postMessage({type:'smartslope-zone-select',id},location.origin));
+      const pin=new CSS2DObject(element);
+      pin.position.set(x,surfaceY(x,z)+1.1,z);
+      scene.add(patch,pin);
+      zone={patch,pin,x,z}; zones3d.set(id,zone);
+    }
+    zone.patch.material.color.set(color);
+    zone.level=level;
+    zone.patch.visible=showZoneOverlay && level!=='UNKNOWN';
+    zone.pin.visible=showZonePins;
+    zone.pin.element.style.setProperty('--zone',color);
+    zone.pin.element.classList.toggle('active',active);
+    zone.pin.element.textContent=value ? id+' · '+value : id;
+  }
+}
+window.addEventListener('message', ev=>{
+  if(ev.source!==window.parent || ev.origin!==location.origin) return;
+  const d=ev.data;
+  if(d?.type==='smartslope-console-frame'){
+    mode='connecting';
+    layer.heat=false;
+    if(d.row) {
+      ingest({ ...d.row, demo:d.demo, prediction:d.prediction, model:d.model, history:d.history });
+      if(d.mode!=='live'){ mode='replay'; replayIdx=0; refresh(); }
+    } else {
+      live.row=null; live.history=[]; live.model=null; live.prediction=null; refresh();
+    }
+    paintZones(Array.isArray(d.zones)?d.zones:[]);
+  }
+  if(d?.type==='smartslope-view-command'){
+    if(d.command==='fit') setView('overview');
+    if(d.command==='top') setView('top');
+    if(d.command==='zoom-in' || d.command==='zoom-out'){
+      const scale=d.command==='zoom-in'?.82:1.22;
+      camera.position.sub(controls.target).multiplyScalar(scale).add(controls.target);
+      controls.update();
+    }
+    if(d.command==='heat'){ showZoneOverlay=!showZoneOverlay; for(const part of zones3d.values()) part.patch.visible=showZoneOverlay && part.level!=='UNKNOWN'; }
+    if(d.command==='pins'){ showZonePins=!showZonePins; for(const part of zones3d.values()) part.pin.visible=showZonePins; }
+  }
+});
+
+function demoData(){
+  const now = Date.now(), history = [];
+  for (let i = 0; i < 120; i++){ const k = (119 - i) / 119, storm = sm(k, .3, .85);
+    history.push({ id: 9000 - i, created_at: new Date(now - i * 10000).toISOString(), device_id: 'smartslope-01 (demo)', soil_pct: Math.round(40 + 42 * storm + Math.sin(i) * 2), rain_pct: Math.round(4 + 72 * sm(k, .2, .65) + Math.cos(i * 1.3) * 3),
+      rain_wet: k > .25, vib_last_60s: Math.round(5 + 26 * storm + (i % 6)), tilt_deg: +(1.1 + 2.6 * sm(k, .5, 1) + Math.sin(i * .7) * .08).toFixed(2), accel_x_g: .04, accel_y_g: -.02, accel_z_g: .99,
+      temperature: 26.4, humidity: Math.round(70 + 22 * storm), risk_level: k > .8 ? 'WARNING' : 'NORMAL', sensor_status: 'OK' }); }
+  const h0 = history[0];
+  return { type: 'smartslope-readings', demo: true, ...h0, ai_risk_level: 'WARNING', ai_data_quality: 'COMPLETE', ai_evaluated_at: new Date(now - 60000).toISOString(), history,
+    actuator: { recorded_at: new Date(now - 5000).toISOString(), traffic_light: 'YELLOW', barrier: 'OPEN', servo_angle_deg: 0, buzzer_on: true, voice_on: false },
+    events: [{ id: 41, type: 'warning', status: 'OPEN', started_at: new Date(now - 300000).toISOString() }, { id: 12, type: 'high_risk', status: 'RESOLVED', started_at: new Date(now - 86400000).toISOString() }] };
+}
+setTimeout(() => { if (mode === 'connecting' && window.parent === window) ingest(demoData()); }, 1000);
+
+/* =====================================================================
+   23. RESIZE + RENDER LOOP
+   ===================================================================== */
+// Links (need sensor positions + status functions defined above)
+addLink(groundCurve(SPOS.S1, STATION), 0x5fb8ff, false, () => sensorStatus('rain'));
+addLink(groundCurve(SPOS.S2, STATION), 0x46e0c4, false, () => sensorStatus('soil'));
+addLink(groundCurve(SPOS.S3, STATION), 0xffc857, false, () => sensorStatus('tilt'));
+addLink(groundCurve(SPOS.S4, STATION), 0xb9a6ff, false, () => sensorStatus('vib'));
+addLink(airCurve(SPOS.S5.clone().add(new THREE.Vector3(-.2, 4.5, 0)), antennaTip, 6), 0xffffff, true, () => 'OK', 2);
+addLink(airCurve(antennaTip, N3P, 4), 0x34d399, true, () => fresh() && live.row ? 'OK' : 'STALE');
+addLink(airCurve(N3P, N4P, 2.5), 0xa78bfa, true, () => live.model || live.ai.ai_risk_level ? 'OK' : 'IDLE', 2);
+addLink(airCurve(N3P, N5P, 3), 0x60a5fa, true, () => 'OK', 2);
+
+function resize(){
+  const w = Math.max(1, root.clientWidth), h = Math.max(1, root.clientHeight), pr = quality === 'high' ? Math.min(devicePixelRatio, 2) : Math.min(devicePixelRatio, 1.25);
+  renderer.setPixelRatio(Math.min(pr,1));
+  camera.aspect = w / h; camera.updateProjectionMatrix(); renderer.setSize(w, h, false); composer.setPixelRatio(pr); composer.setSize(w, h); labelRenderer.setSize(w, h);
+  document.body.classList.toggle('compact', h < 500 || w < 760);
+}
+new ResizeObserver(resize).observe(root); resize();
+applyEnvironment(); applyLayers(); refresh(); setupTimeline();
+setQuality('fast');
+document.querySelectorAll('[data-q]').forEach(b => b.onclick = () => setQuality(b.dataset.q));
+setInterval(() => { if (todMode === 'auto') applyEnvironment(); if (isLiveLike()) { updateAge(); if ((ageSec(cur) ?? 0) > TH.staleSec - 1) refresh(); } }, 1000);
+const clock = new THREE.Clock(); let t = 0;
+let lastFrame=0;
+renderer.setAnimationLoop(now => {
+  if(document.hidden || now-lastFrame<40)return;
+  lastFrame=now;
+  const dt = Math.min(clock.getDelta(), .05); t += dt; windUniform.value = t * (1 + weatherK * 1.5);
+  if (shaderFailed && !fallbackDone){ fallbackDone = true; useBasicTerrain(); for (const f of fancyMats) f.mesh.material = f.safe; refresh(); }
+  TEX.clouds.offset.x += dt * .0016 * (1 + weatherK * 2); TEX.clouds.offset.y += dt * .0007;
+  if (fly){ fly.k = Math.min(1, fly.k + dt / fly.dur); const e = fly.k < .5 ? 4 * fly.k ** 3 : 1 - (-2 * fly.k + 2) ** 3 / 2; camera.position.lerpVectors(fly.p0, fly.p1, e); controls.target.lerpVectors(fly.t0, fly.t1, e); if (fly.k >= 1) fly = null; }
+  controls.update();
+  if (playing){ playTimer += dt; if (playTimer > .3){ playTimer = 0; replayIdx--; if (replayIdx <= 0) goLive(); else { tl.value = live.history.length - 1 - replayIdx; refresh(); setupTimeline(); } } }
+  if (fail.active && fail.p < 1){ fail.p = Math.min(1, fail.p + dt / 4.5); applyFailure(fail.p); }
+  // data packets
+  for (const L of links){ const s = L.statusFn(), ok = s === 'OK' || s === 'ALERT', col = s === 'NO DATA' ? C.high : s === 'STALE' ? C.warn : s === 'IDLE' ? C.grey : null;
+    if (L.wireless){ L.body.material.color.set(col ?? L.color); L.body.material.opacity = ok ? .75 : .3 + .25 * Math.sin(t * 5); }
+    for (const d of L.dots){ d.visible = ok; if (ok){ d.position.copy(L.curve.getPointAt((t * L.speed + d.userData.phase) % 1)); d.material.color.set(s === 'ALERT' ? C.high : L.color); } } }
+  // rain
+  const rn = rainGeo.drawRange.count / 2;
+  if (rn > 0){ const cx = controls.target.x, cz = controls.target.z;
+    for (let i = 0; i < rn; i++){ const o = i * 6; let y = rainPos[o + 1] - dt * 26; let x = rainPos[o], z = rainPos[o + 2];
+      if (y < 0){ y += 32; x = cx - 35 + Math.random() * 70; z = cz - 35 + Math.random() * 70; }
+      rainPos[o] = x; rainPos[o + 1] = y; rainPos[o + 2] = z; rainPos[o + 3] = x + .05; rainPos[o + 4] = y + .7; rainPos[o + 5] = z + .02; }
+    rainGeo.attributes.position.needsUpdate = true; }
+  river.material.normalMap.offset.y -= dt * .05; river.material.normalMap.offset.x = Math.sin(t * .2) * .02;
+  // vibration ripples
+  const vk = clamp((cur.vib ?? 0) / TH.vibHigh, 0, 1.5);
+  for (const r of ripples){ const ph = (t * (.4 + vk) + r.userData.phase) % 1; r.scale.setScalar(.3 + ph * (1.4 + vk * 2.4)); r.material.opacity = cur.vib ? (1 - ph) * (.2 + .5 * Math.min(1, vk)) : 0; }
+  // actuators
+  const A = state.act ?? { light: 'UNKNOWN', barrier: 'UNKNOWN' }, night = isNight || todKey === 'dusk';
+  const blink = A.light === 'YELLOW' && A.src !== 'none' ? (Math.sin(t * 4) > -.2 ? 1 : .25) : 1;
+  for (const s of signals){ for (const k of ['R', 'Y', 'G']){ const on = A.light === { R: 'RED', Y: 'YELLOW', G: 'GREEN' }[k]; s.lamps[k].material.emissiveIntensity = on ? (k === 'Y' ? 5 * blink : 5) : 0; }
+    s.light.color.setHex(A.light === 'RED' ? 0xff2d40 : A.light === 'YELLOW' ? 0xffb020 : 0x1fe38a); s.light.intensity = A.light === 'UNKNOWN' ? 0 : night ? 6 : 1.5; }
+  for (const b of barriers){ const closed = A.barrier === 'CLOSED'; const target = closed ? 0 : b.dir * Math.PI / 2 * .95; b.angle += (target - b.angle) * Math.min(1, dt * 2.5); b.pivot.rotation.z = b.angle; b.arm.material.emissiveIntensity = closed ? (Math.sin(t * 8) > 0 ? .7 : 0) : 0; }
+  const sound = A.buzzer || A.voice;
+  for (const r of soundRings){ const ph = (t * (A.voice ? .7 : 1.4) + r.userData.phase) % 1; r.scale.setScalar(.5 + ph * 3); r.material.opacity = sound ? (1 - ph) * .7 * (A.buzzer && !A.voice && A.light === 'YELLOW' ? (Math.sin(t * 6) > 0 ? 1 : 0) : 1) : 0; }
+  // lamps + vehicles
+  for (const h of lampHeads) h.material.emissiveIntensity = night ? 6 : 0; for (const l of lampLights) l.intensity = night ? 14 : 0;
+  const closed = A.barrier === 'CLOSED' || fail.active;
+  for (const c of cars){
+    const z = c.g.position.z, stopZ = c.dir < 0 ? 19.6 : -19.6, approaching = c.dir < 0 ? z > stopZ : z < stopZ, gap = Math.abs(z - stopZ);
+    const mustStop = closed && approaching && gap < 3, redStop = A.light === 'RED' && approaching && gap < 3;
+    const ahead = cars.some(o => o !== c && o.dir === c.dir && (o.g.position.z - z) * c.dir > 0 && Math.abs(o.g.position.z - z) < 6.5);
+    const target = mustStop || redStop || ahead ? 0 : 6; const braking = target < c.speed - .1; c.speed += (target - c.speed) * Math.min(1, dt * (braking ? 3 : 1.2));
+    c.g.position.z += c.speed * c.dir * dt; if (c.g.position.z < -60) c.g.position.z = 60; if (c.g.position.z > 60) c.g.position.z = -60;
+    c.g.visible = !(fail.active && fail.p > .5 && Math.abs(c.g.position.z) < 6.5);
+    for (const l of c.lamps) l.material.emissiveIntensity = night || weatherK > .5 ? 4 : 0; for (const l of c.tails) l.material.emissiveIntensity = braking || c.speed < .3 ? 4 : night ? 1.6 : .3;
+  }
+  if (layer.section) clipLabels(false);
+  if(quality==='high')composer.render(); else renderer.render(scene,camera); labelRenderer.render(scene, camera);
+});
+try { window.parent?.postMessage({ type: 'smartslope-twin-ready' }, location.origin); } catch (_) {}
+</script>
+<script>window.addEventListener('error', e => { const m = String(e.message || ''); if (/import|resolve|module|WebGL/i.test(m)) document.getElementById('error').style.display = 'flex'; });</script>
+</body>
+</html>

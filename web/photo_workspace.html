@@ -1,0 +1,179 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Camera evidence</title><style>
+*{box-sizing:border-box}body{margin:0;padding:14px;background:#f6f4fb;color:#28243a;font:15px system-ui}main{display:grid;gap:12px}main.replay{grid-template-columns:repeat(2,minmax(0,1fr))}section,footer{background:white;border:1px solid #dfdbec;border-radius:12px;padding:12px}footer{margin-top:12px}h2{margin:0 0 8px;font-size:17px}p{margin:6px 0}canvas{display:block;max-width:100%;max-height:55vh;margin:auto;touch-action:manipulation}iframe{width:100%;height:48vh;border:0}button{background:#664cb4;border:0;color:white;padding:9px 15px;border-radius:8px;cursor:pointer}button:disabled{opacity:.5}input{vertical-align:middle}#seek{width:min(65%,650px)}[hidden]{display:none!important}@media(max-width:700px){main.replay{grid-template-columns:1fr}iframe{height:300px}}
+</style>
+<main id="layout"><section><h2 id="title">Camera photo</h2><p id="photoState" role="status">Loading photo…</p><canvas id="photo" hidden></canvas>
+<label id="pick">Test a local photo <input id="localPhoto" type="file" accept="image/png,image/jpeg,image/webp"></label>
+<div id="sceneControls" hidden><p><button id="exampleSlide">Try slope photo</button> <button id="exampleFlood">Try crossing photo</button></p>
+<label>3D scenario <select id="kind"><option value="">Choose a situation</option><option value="slide">Slide scar and debris</option><option value="flood">Muddy water crossing the road</option></select></label>
+<button id="run3d" disabled>Run 3D scenario</button><p id="suggest"></p></div>
+<details id="manual" hidden><summary>Animate pixels in the photo</summary><div id="edit" hidden><p>Tap the area to move, then tap a second point in the downslope direction.</p>
+<label>Area size <input id="radius" type="range" min="8" max="42" value="22"></label>
+<button id="animate" disabled>Play movement</button> <button id="reset">Reset selection</button>
+<p>Illustrative deformation of this photo. You choose the movement.</p></div></details></section>
+<section id="terrain" hidden><h2 id="modelHeading">Recorded 3D Twin</h2><p id="metrics"></p><iframe id="twin" title="Recorded terrain"></iframe></section></main>
+<footer id="controls" hidden><button id="play">Play replay</button> <label>Time <input type="range" id="seek" step="1"></label> <output id="clock"></output><p id="note"></p></footer>
+<script src="photo_classifier.js"></script>
+<script>
+'use strict';
+const el=id=>document.getElementById(id);
+const c=el('photo'),ctx=c.getContext('2d'),img=new Image();
+let source=null,target=null,anim=0,data=null,rows=[],times=[],anchor,position,low,high,playing=false,last=0,twinReady=false,lastFrame;
+const fmt=t=>new Date(t).toLocaleTimeString();
+function original(){if(img.naturalWidth)ctx.drawImage(img,0,0,c.width,c.height);}
+function stopEdit(){cancelAnimationFrame(anim);anim=0;original();
+  if(!source)return;
+  ctx.beginPath();ctx.arc(source.x,source.y,radius(),0,2*Math.PI);ctx.strokeStyle='#ffc940';ctx.lineWidth=3;ctx.stroke();
+  if(target){ctx.beginPath();ctx.moveTo(source.x,source.y);ctx.lineTo(target.x,target.y);ctx.stroke();}
+}
+function radius(){return Math.min(c.width,c.height)*Number(el('radius').value)/100;}
+c.onclick=e=>{
+  if(!data||data.replay||!displayUrl||!img.naturalWidth)return;
+  const box=c.getBoundingClientRect(),p={x:(e.clientX-box.left)*c.width/box.width,y:(e.clientY-box.top)*c.height/box.height};
+  if(!source||target){source=p;target=null;}else target=p;
+  el('animate').disabled=!target;stopEdit();
+};
+el('reset').onclick=()=>{source=target=null;el('animate').disabled=true;stopEdit();};
+el('radius').oninput=stopEdit;
+// Affine map one source triangle to its displaced vertices.
+function triangle(a,b,d,A,B,D){
+  const bx=b.x-a.x,by=b.y-a.y,dx=d.x-a.x,dy=d.y-a.y,det=bx*dy-by*dx;
+  const m=((B.x-A.x)*dy-(D.x-A.x)*by)/det,n=((B.y-A.y)*dy-(D.y-A.y)*by)/det;
+  const u=((D.x-A.x)*bx-(B.x-A.x)*dx)/det,v=((D.y-A.y)*bx-(B.y-A.y)*dx)/det;
+  ctx.save();ctx.beginPath();ctx.moveTo(A.x,A.y);ctx.lineTo(B.x,B.y);ctx.lineTo(D.x,D.y);ctx.closePath();ctx.clip();
+  ctx.transform(m,n,u,v,A.x-m*a.x-u*a.y,A.y-n*a.x-v*a.y);original();ctx.restore();
+}
+function deform(p){
+  original();const r=radius(),vx=target.x-source.x,vy=target.y-source.y;
+  const scale=Math.min(1,r*.42/(Math.hypot(vx,vy)||1))*p;
+  function shifted(a){const q=Math.max(0,1-((a.x-source.x)**2+(a.y-source.y)**2)/(r*r));
+    return {x:a.x+vx*scale*q*q,y:a.y+vy*scale*q*q};}
+  const step=Math.max(6,Math.ceil(r/8));
+  for(let y=source.y-r;y<source.y+r;y+=step)for(let x=source.x-r;x<source.x+r;x+=step){
+    const a={x,y},b={x:x+step,y},d={x,y:y+step},e={x:b.x,y:d.y};
+    const A=shifted(a),B=shifted(b),D=shifted(d),E=shifted(e);
+    triangle(a,b,d,A,B,D);triangle(e,d,b,E,D,B);
+  }
+}
+el('animate').onclick=()=>{cancelAnimationFrame(anim);const start=performance.now();
+  function tick(now){const t=Math.min(1,(now-start)/2200);deform(t*t*(3-2*t));if(t<1)anim=requestAnimationFrame(tick);}
+  anim=requestAnimationFrame(tick);
+};
+function renderReplay(){
+  el('clock').textContent=fmt(position);el('seek').value=position-low;
+  let i=times.length-1;while(i>=0&&times[i]>position)i--;
+  const row=i>=0&&position-times[i]<=45000?rows[i]:null;
+  el('twin').hidden=!row;
+  if(row!==lastFrame||!twinReady){
+    el('metrics').textContent=row?'Reading '+fmt(times[i])+' · Rain '+(row.rain_pct??'—')+'% · Vibration '+(row.vib_last_60s??'—')+'/60s · Tilt '+(row.tilt_deg??'—')+'°':'No reading within the preceding 45 seconds.';
+    if(row&&twinReady)el('twin').contentWindow.postMessage({type:'smartslope-evidence-frame',row},location.origin);
+    lastFrame=row;
+  }
+  sendScene();
+  const visible=!data.camera||position>=anchor;
+  c.hidden=!visible||!img.naturalWidth;
+  el('photoState').textContent=imgFailed?'Photo could not load. Reopen the incident to renew its link.':
+    !data.camera?'Incident attachment · actual capture time unverified':
+    visible?'Camera record at '+fmt(anchor):'Camera photo appears at '+fmt(anchor);
+}
+function stopReplay(){playing=false;el('play').textContent='Play replay';cancelAnimationFrame(replayFrame);}
+let replayFrame=0,imgFailed=false;
+function replayTick(now){if(!playing)return;position=Math.min(high,position+(now-last)*4);last=now;renderReplay();
+  if(position>=high)stopReplay();else replayFrame=requestAnimationFrame(replayTick);}
+function play(){if(playing){stopReplay();return;}if(position>=high)position=low;playing=true;last=performance.now();el('play').textContent='Pause';replayFrame=requestAnimationFrame(replayTick);}
+el('play').onclick=play;el('seek').oninput=()=>{stopReplay();position=low+Number(el('seek').value);renderReplay();};
+window.addEventListener('message',e=>{
+  if(e.origin!==location.origin)return;
+  if(e.source===el('twin').contentWindow&&e.data?.type==='smartslope-twin-ready'){twinReady=true;lastFrame=undefined;if(data?.replay&&Number.isFinite(low))renderReplay();sendScene(true);return;}
+});
+let localUrl, photoRequest = 0;
+let displayUrl='',selectedKind='',sentPhoto=null;
+function sendScene(force=false){
+  if(!twinReady)return;
+  const visible=!!displayUrl&&(!data.replay||!data.camera||position>=anchor);
+  const url=visible?displayUrl:'',kind=data.replay?'':selectedKind;
+  const key=JSON.stringify([url,kind]);if(!force&&key===sentPhoto)return;
+  sentPhoto=key;
+  el('twin').contentWindow.postMessage({type:'photo-scene',url,kind},location.origin);
+}
+function chooseKind(value){
+  selectedKind=value;el('kind').value=value;el('run3d').disabled=!value||!displayUrl;
+  sendScene(true);
+}
+el('kind').onchange=()=>{el('suggest').textContent='Manually selected photo scenario.';chooseKind(el('kind').value);};
+el('run3d').onclick=()=>sendScene(true);
+function example(file){loadPhoto(new URL('photo_examples/'+file,location.href).href);}
+el('exampleSlide').onclick=()=>example('scar.webp');el('exampleFlood').onclick=()=>example('crossing.webp');
+function loadPhoto(url){
+  const request = ++photoRequest;
+  el('kind').disabled=true;el('manual').hidden=true;el('suggest').textContent='';
+
+  const remote=new URL(url,location.href).origin!==location.origin && /^https?:/i.test(url);
+  if(remote)img.crossOrigin='anonymous';else img.removeAttribute('crossorigin');
+  displayUrl='';selectedKind='';el('kind').value='';el('run3d').disabled=true;sendScene();
+  source=target=null;cancelAnimationFrame(anim);imgFailed=false;
+  c.hidden=true;el('animate').disabled=true;
+  el('photoState').textContent='Opening image…';
+  const timer=setTimeout(()=>{
+    if(!img.complete) el('photoState').textContent='Image is taking longer than expected. Check the camera or reopen the incident for a fresh image link.';
+  },10000);
+  img.onload=async ()=>{clearTimeout(timer);const k=Math.min(1,1000/img.naturalWidth,850/img.naturalHeight);
+    c.width=Math.max(1,Math.round(img.naturalWidth*k));c.height=Math.max(1,Math.round(img.naturalHeight*k));
+    original();c.hidden=false;
+    if(!data.replay){
+      el('photoState').textContent='Checking photo relevance… First use downloads the vision model.';
+      const result=await assessPhoto(img);
+      if(request!==photoRequest)return;
+      if(!result.kind){
+        el('photoState').textContent=result.error;
+        return;
+      }
+      displayUrl=img.src;el('kind').disabled=false;el('manual').hidden=false;
+      chooseKind(result.kind);
+      el('suggest').textContent='Suggested from the photo. Check the scenario against the visible conditions.';
+    }else {displayUrl=img.src;sendScene();}
+    if(data.replay&&Number.isFinite(low))renderReplay();else el('photoState').textContent=img.src===localUrl?'Local test photo':'Original photo';};
+  img.onerror=()=>{if(remote&&img.hasAttribute('crossorigin')){
+    img.removeAttribute('crossorigin');img.src=url;return;
+  }clearTimeout(timer);imgFailed=true;c.hidden=true;el('photoState').textContent='Image could not open. Reopen the incident for a fresh link or check the camera connection.';};
+  img.src=url;
+}
+function startReplay(d){
+  Object.assign(data,d);
+  el('terrain').hidden=false;el('controls').hidden=false;el('layout').className='replay';
+  anchor=Date.parse(d.anchor);
+  const time=r=>Date.parse(r.sampled_at??r.created_at);
+  rows=d.rows.filter(r=>Number.isFinite(time(r))&&Math.abs(time(r)-anchor)<=60000).sort((a,b)=>time(a)-time(b));times=rows.map(time);
+  if(!rows.length){el('twin').hidden=true;el('metrics').textContent=d.error||'No matching sensor readings in the two-minute evidence window.';el('seek').disabled=el('play').disabled=true;return;}
+  low=Math.min(times[0],anchor);high=Math.max(times.at(-1),anchor);position=low;el('seek').max=high-low;
+  el('note').textContent='4× playback · '+rows.length+' recorded readings'+(d.limited?' · first 500 records only':'')+(d.legacy?' · queried by database record time':'');
+  el('twin').src='slope_twin.html?view=dashboard&evidence=1';renderReplay();if(high>low)play();
+}
+// The same-origin Flutter iframe carries its input before navigation.
+// Observe replay data as well as reading it once, so either load order works.
+const host=window.frameElement;
+data={replay:host?.dataset.mode==='replay'};
+if(!data.replay){
+  el('sceneControls').hidden=false;el('manual').hidden=true;el('kind').disabled=true;el('terrain').hidden=false;
+  el('layout').className='replay';el('modelHeading').textContent='Photo scenario in 3D';
+  el('metrics').textContent='Illustrative terrain · drag to orbit';
+  if(location.protocol==='file:')el('metrics').textContent='Open this workspace through Flutter for the interactive 3D scene.';
+  else el('twin').src='slope_twin.html?view=dashboard&photoScene=1';
+}
+el('edit').hidden=data.replay;el('pick').hidden=data.replay;
+if(host?.dataset.photoUrl)loadPhoto(host.dataset.photoUrl);
+else el('photoState').textContent='Choose a PNG, JPG or WebP to test the animation on this device.';
+if(data.replay){
+  el('terrain').hidden=false;el('metrics').textContent='Loading recorded readings…';
+  const update=()=>{if(!host.dataset.replayData)return;
+    observer.disconnect();startReplay(JSON.parse(host.dataset.replayData));};
+  const observer=new MutationObserver(update);
+  observer.observe(host,{attributes:true,attributeFilter:['data-replay-data']});update();
+}
+el('localPhoto').onchange=e=>{
+  const file=e.target.files[0];if(!file)return;
+  if(localUrl)URL.revokeObjectURL(localUrl);
+  localUrl=URL.createObjectURL(file);loadPhoto(localUrl);
+};
+window.addEventListener('pagehide',()=>{if(localUrl)URL.revokeObjectURL(localUrl);});
+</script></html>

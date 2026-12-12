@@ -1,0 +1,4 @@
+{
+  "gbdt": null,
+  "note": "python/train_gbdt.py writes gbdt_model.json here and sets \"gbdt\": \"gbdt_model.json\". Until then the ensemble uses the baseline, the MLR and the Kalman trend."
+}

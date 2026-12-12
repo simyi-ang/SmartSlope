@@ -1,0 +1,18 @@
+<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Camera calibration</title>
+<style>body{font:16px system-ui;max-width:900px;margin:2rem auto;color:#243546}canvas{width:100%;height:auto;background:#eef1ef;cursor:crosshair}button,input,select{font:inherit;margin:.3rem;padding:.3rem}</style>
+<h1>Calibrate the fixed camera</h1><p>Choose one frame from the installed camera. Outline soil and road separately. Mark opposite corners of the gray patch, one fixed reference marker and at least three distinctive soil pins. Keep the camera fixed.</p>
+<input type=file accept="image/*" id="file"><select id="field"><option>soil</option><option>road</option><option>gray</option><option>anchor</option><option>pins</option></select><button id="undo">Undo point</button>
+<canvas width="800" height="600"></canvas><label>Optional mm per analysis pixel (160 × 120, same calibrated plane) <input id="scale" type="number" min="0" step="any"></label>
+<button id="save">Download calibration.json</button><p id="status"></p>
+<script>
+const c=document.querySelector('canvas'),ctx=c.getContext('2d'),im=new Image(),p={soil:[],road:[],gray:[],anchor:[],pins:[]};
+function draw(){if(!im.naturalWidth)return;ctx.drawImage(im,0,0,c.width,c.height);
+ for(const [i,k] of Object.keys(p).entries()){ctx.fillStyle=ctx.strokeStyle=['#26f78e','#ffc13e','#e7e8ff','#bd76ff','#0ff'][i];ctx.beginPath();
+ p[k].forEach(([x,y],j)=>{x*=c.width;y*=c.height;ctx.fillRect(x-3,y-3,6,6);if(j)ctx.lineTo(x,y);else ctx.moveTo(x,y);});
+ if(['soil','road'].includes(k))ctx.closePath();ctx.stroke();}}
+file.onchange=()=>{if(!file.files[0])return;im.onload=()=>{URL.revokeObjectURL(im.src);for(const k in p)p[k]=[];draw()};im.src=URL.createObjectURL(file.files[0])};
+c.onclick=e=>{if(!im.naturalWidth)return;const r=c.getBoundingClientRect();p[field.value].push([(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height]);draw()};
+undo.onclick=()=>{p[field.value].pop();draw()};
+save.onclick=()=>{const msg=document.getElementById('status');if(p.soil.length<3||p.road.length<3||p.gray.length!==2||p.anchor.length!==1||p.pins.length<3){msg.textContent='Complete both polygons, two gray corners, one anchor and at least three pins.';return;}
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({...p,mm_per_pixel:Number(scale.value)>0?Number(scale.value):null})]));a.download='calibration.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);msg.textContent='Replace web/engineering/calibration.json, restart bridge and reload app.'};
+</script>

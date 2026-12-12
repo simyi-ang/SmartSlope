@@ -1,0 +1,19 @@
+-- Register camera ONLY AFTER ESP32-CAM is on and the stream/capture URLs
+-- have been verified in the browser from the SAME Wi-Fi network.
+-- Do not run this with placeholder URL values.
+-- Replace <CAMERA_IP> with your real local address, e.g. 192.168.x.y
+-- and verify endpoint names for your actual camera firmware.
+-- Existing camera_info uses integer primary key, so this statement is
+-- written to avoid overwriting another existing camera row.
+
+-- INSERT INTO public.camera_info (id, device_id, stream_url, capture_url, updated_at)
+-- VALUES (
+--    1, 'smartslope-01',
+--    'http://<CAMERA_IP>:81/stream',
+--    'http://<CAMERA_IP>/capture', now()
+-- )
+-- ON CONFLICT (id) DO UPDATE SET
+--   device_id = EXCLUDED.device_id,
+--   stream_url = EXCLUDED.stream_url,
+--   capture_url = EXCLUDED.capture_url,
+--   updated_at = now();

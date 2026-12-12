@@ -1,0 +1,7 @@
+-- OPTIONAL ADMIN SECURITY CHANGE. Review with teammate before executing.
+-- Your prior policy 'website read' granted anonymous SELECT on all camera
+-- configurations. After authenticated camera reads are working, you may
+-- explicitly remove this anonymous policy to avoid exposing camera IPs.
+-- DO NOT run if your ESP32 firmware depends on anon read access.
+-- DROP POLICY IF EXISTS "website read" ON public.camera_info;
+-- REVOKE SELECT ON public.camera_info FROM anon;

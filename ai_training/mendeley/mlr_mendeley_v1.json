@@ -1,0 +1,34 @@
+{
+  "version": "mlr-mendeley-v1",
+  "device_id": "smartslope-01",
+  "trained_at": "2026-12-04T14:50:23.282091+00:00",
+  "features": [
+    "soil_pct",
+    "rain_pct",
+    "tilt_t0_deg",
+    "vib_last_60s"
+  ],
+  "target": "actual_t10_deg",
+  "horizon_minutes": 10,
+  "training_samples": 25512,
+  "validation_samples": 6379,
+  "intercept": 0.0003130016171477951,
+  "coefficients": {
+    "soil_pct": -5.471154699725736e-06,
+    "rain_pct": -5.132889877902571e-05,
+    "tilt_t0_deg": 1.0,
+    "vib_last_60s": -0.0007058920010660191
+  },
+  "formulation": "change in tilt (persistence + learned drift)",
+  "mae": 0.07342957283696189,
+  "rmse": 0.09592881864859053,
+  "baseline_mae": 0.07340627729034714,
+  "baseline_rmse": 0.09587684993304842,
+  "loo_mae": 0.07686478271454561,
+  "loo_rmse": 0.10975173770989768,
+  "loo_baseline_mae": 0.07538631374874072,
+  "beats_no_change_baseline": false,
+  "data_source": "Pukrongta et al. 2025, Mendeley Data doi:10.17632/9w43sg73bt.1 (CC BY 4.0), Node1+Node2 RawData",
+  "transfer_eval": null,
+  "notes": "Trained on: Pukrongta et al. 2025, Mendeley Data doi:10.17632/9w43sg73bt.1 (CC BY 4.0), Node1+Node2 RawData. Chronological hold-out; miniature slope prototype; not field validated."
+}
