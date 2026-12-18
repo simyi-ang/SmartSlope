@@ -59,7 +59,7 @@ class _HistoryPageState extends State<HistoryPage> {
   }
 
   void refresh() {
-    if (mounted) setState(() => readingsFuture = getReadings());
+    if (mounted) setState(() { readingsFuture = getReadings(); });
   }
 
   String formatted(dynamic raw, {int precision = 1}) {

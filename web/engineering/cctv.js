@@ -18,7 +18,7 @@
   const wx = work.getContext('2d', { willReadFrequently: true });
   const store = { get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (_) { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {} } };
 
-  let url = qs.get('src') || store.get('ss-cctv-url', '');
+  let url = streamUrl(qs.get('src') || store.get('ss-cctv-url', ''));
   // source: 'stream' (ESP32-CAM) · 'webcam' / 'file' (real AI on real video, for testing without the station camera) · 'demo' (scripted)
   let source = ['stream', 'webcam', 'file', 'demo'].includes(qs.get('source')) ? qs.get('source') : qs.has('demo') || !url ? 'demo' : 'stream';
   let demo = source === 'demo', camStream = null, lastVT = -1, lastDraw = 0, lastTick = 0, roi = store.get('ss-cctv-roi', null); if (!C.validRoi(roi)) roi = C.DEFAULT_ROI;
@@ -44,16 +44,37 @@
   function connect() {
     if (source !== 'stream' || !url) return;
     const bust = C.bust(url);
-    img.onload = () => { wd.lastFrame = performance.now(); };
+    // A failed load can mean "no CORS header" OR "camera not reachable". Probe once without CORS:
+    // if THAT works, the camera really lacks the header (view only); if it fails too, the camera is
+    // simply offline – stay in 'try' so the AI works as soon as the camera comes up.
+    img.onload = () => { wd.lastFrame = performance.now(); if (cors === 'probe') cors = 'blocked'; };
     img.onerror = () => {
-      if (cors === 'try') { cors = 'blocked'; img.removeAttribute('crossorigin'); img.src = C.bust(url); return; }   // no CORS header → show video, AI off
+      if (cors === 'try') { cors = 'probe'; img.removeAttribute('crossorigin'); img.src = C.bust(url); return; }
+      if (cors === 'probe' || cors === 'blocked') cors = 'try';   // unreachable, not a CORS problem
     };
-    if (cors === 'blocked') img.removeAttribute('crossorigin'); else img.crossOrigin = 'anonymous';
+    if (cors === 'try') img.crossOrigin = 'anonymous'; else img.removeAttribute('crossorigin');
     img.src = bust;
   }
+  // ESP32-CAM video lives at http://<ip>:81/stream. Accept what people usually type:
+  //   172.20.10.4  ·  http://172.20.10.4  ·  http://172.20.10.4:81  ·  …/capture  →  http://172.20.10.4:81/stream
+  function streamUrl(u) {
+    u = (u || '').trim(); if (!u) return '';
+    if (!/^[a-z]+:\/\//i.test(u)) u = 'http://' + u;
+    let x; try { x = new URL(u); } catch (_) { return u; }
+    const path = x.pathname.replace(/\/+$/, '');
+    if (path === '' || path === '/capture' || path === '/index.html') {
+      if (!x.port || x.port === '80') x.port = '81';
+      x.pathname = '/stream';
+    }
+    return x.toString();
+  }
   function setUrl(u) {
-    url = (u || '').trim(); store.set('ss-cctv-url', url); cors = 'try';
+    url = streamUrl(u); cors = 'try';
+    if (url && url !== (u || '').trim()) { $('url').value = url; say('Using the stream address ' + url, 3500); }
+    store.set('ss-cctv-url', url);
     if (!url) { say('Enter the camera stream address first.', 2500); return; }
+    if (location.protocol === 'https:' && url.startsWith('http:'))
+      say('This page is HTTPS, so the browser blocks the http:// camera. Run the app on http://localhost (flutter run) or use the camera relay.', 9000);
     setSource('stream');
   }
   function stopVideo() { if (camStream) { camStream.getTracks().forEach(t => t.stop()); camStream = null; } vid.pause(); vid.srcObject = null; vid.removeAttribute('src'); lastVT = -1; }
@@ -154,7 +175,7 @@
     else if (img.naturalWidth > 0) {
       if (raw.width !== img.naturalWidth || raw.height !== img.naturalHeight) { raw.width = img.naturalWidth; raw.height = img.naturalHeight; }
       try { rx.drawImage(img, 0, 0, raw.width, raw.height); } catch (_) {}
-      if (cors !== 'blocked') { try { const d = rx.getImageData(0, 0, 8, 6).data; let sig = 0; for (let i = 0; i < d.length; i += 4) sig = (sig * 31 + d[i] + d[i + 1] * 7) | 0; const sg = String(sig); if (sg !== lastSig) { lastSig = sg; wd.lastFrame = now; } } catch (_) { cors = 'blocked'; } }
+      if (cors === 'try') { try { const d = rx.getImageData(0, 0, 8, 6).data; let sig = 0; for (let i = 0; i < d.length; i += 4) sig = (sig * 31 + d[i] + d[i + 1] * 7) | 0; const sg = String(sig); if (sg !== lastSig) { lastSig = sg; wd.lastFrame = now; } } catch (_) { cors = 'blocked'; } }
       else wd.lastFrame = now;   // cannot read pixels → trust the element while it renders
     } else if (lastGood) rx.putImageData(lastGood, 0, 0);
     else { rx.fillStyle = '#111'; rx.fillRect(0, 0, raw.width, raw.height); }
@@ -339,7 +360,7 @@
   const pct = v => v == null ? '–' : Math.round(v * 100) + '%';
   function tile(id, v, cls) { const e = $(id); e.querySelector('b').textContent = v; e.className = 't' + (cls ? ' ' + cls : ''); }
   function telemetry() {
-    const live = demo || wd.state === 'live', aiOn = live && (demo || (model && cors !== 'blocked'));
+    const live = demo || wd.state === 'live', aiOn = live && (demo || (model && cors === 'try'));
     const c = aiOn ? C.smooth(hist) : null;
     return { type: 'cctv-telemetry', at: new Date().toISOString(), state: demo ? 'demo' : wd.state || 'connecting', demo, demoKind: demo ? demoKind : null, source, test: source === 'webcam' || source === 'file', online: live,
       model: demo ? (demoKind === 'twin' ? 'twin ground truth' : 'scripted') : modelState, ai: !!aiOn, viewOnly: cors === 'blocked', fps, inferMs,
@@ -366,6 +387,8 @@
     if (demo) return 'DEMO: synthetic scene – boxes are scripted, not AI. Choose “Laptop webcam” or “Video file” to test the real AI, or “ESP32-CAM stream” for the station camera.';
     if (source === 'webcam' || source === 'file') return `REAL AI TEST on ${source === 'webcam' ? 'your laptop webcam' : 'a video file'}: COCO-SSD runs on every frame${modelState === 'coco-ssd' ? '' : ' (model ' + modelState + ')'}. Test frames are never stored as incident evidence. Drag the red zone (✎ Edit ROI) over the road in your video.`;
     if (location.protocol === 'https:' && /^http:/i.test(url)) return '⚠️ This page is HTTPS but the camera is HTTP – the browser blocks it (mixed content). Serve the app over http on the LAN, or put the camera behind an HTTPS proxy.';
+    if (source === 'stream' && wd && (wd.state === 'offline' || wd.state === 'reconnecting'))
+      return `Cannot reach ${url}. Check: (1) the address ends in :81/stream; (2) close every other tab/app showing this camera – the ESP32-CAM serves ONE viewer at a time; (3) this computer is on the same Wi-Fi/hotspot as the camera; (4) press Connect again.`;
     if (cors === 'blocked') return 'View only: the camera does not send Access-Control-Allow-Origin, so the AI cannot read the pixels. Add httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*") to the ESP32-CAM stream handler.';
     if (modelState === 'unavailable') return 'AI model could not be downloaded (no internet?) – slope metrics still run; vehicle / person counts are off.';
     if (!base) return 'No baseline yet – press 🔒 Lock baseline once in normal, dry daylight conditions.';

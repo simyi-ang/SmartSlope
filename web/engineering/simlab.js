@@ -260,7 +260,7 @@
       cctvChip.className = !c.online ? 'off' : obs.length || exposed ? 'bad' : '';
       const aiH = aiHaz(lcC);
       const corrC = T.cctvCorroboration?.();
-      if (corrC) { cctvChip.className = 'bad'; cctvChip.textContent = `🚨 CCTV + sensor → HIGH RISK: ${corrC.reasons.join(' · ')} – ▶ click for the full 3D replay`; return; }
+      if (corrC) { cctvChip.className = 'bad'; cctvChip.textContent = `🚨 ${corrC.ai ? 'CCTV AI' : 'CCTV + sensor'} → HIGH RISK: ${corrC.reasons.join(' · ')} – ▶ click for the full 3D replay`; return; }
       if (aiH.length) { cctvChip.className = 'bad'; cctvChip.textContent = `🧠 CCTV AI: ${aiH.map(h => h.replace('_', ' ')).join(' + ')}${obs.length ? ' · ' + obs.map(f => obsOf(f, lcC).txt).join(' · ') : ''}${aiOf(lcC).people_in_water ? ' · ' + aiOf(lcC).people_in_water + ' people in water' : ''} – ▶ click to see it in 3D`; return; }
       if (!obs.length && all.includes('CAMERA_SHAKE')) { cctvChip.textContent = '📹 CCTV: picture shaking – vibration sensor normal (wind?), not an earthquake'; return; }
       if (obs.length) { cctvChip.textContent = `📹 CCTV observed: ${obs.map(f => obsOf(f, lcC).txt).join(' · ')} – ▶ click to see it in 3D`; return; }
@@ -531,8 +531,8 @@
         const corr = T.cctvCorroboration?.();
         if (corr && det.cctvObserved) {   // CCTV + matching sensor → full incident (HIGH RISK), not just an alert
           det.sensorDetected = true;
-          det.sources.unshift(`✅ CCTV confirmed by sensor → HIGH RISK: ${corr.reasons.join(' · ')}`);
-        } else if (det.cctvObserved) det.sources.push('ℹ️ CCTV alone → WARNING alert + 3D highlight; HIGH RISK needs a matching sensor anomaly (rain ≥ 55, soil ≥ 80, tilt ≥ 2°, vibration ≥ 40)');
+          det.sources.unshift(corr.ai ? `✅ CCTV AI confirmed a natural disaster → HIGH RISK: ${corr.reasons.join(' · ')}` : `✅ CCTV confirmed by sensor → HIGH RISK: ${corr.reasons.join(' · ')}`);
+        } else if (det.cctvObserved) det.sources.push('ℹ️ CCTV picture change only → WARNING alert + 3D highlight; HIGH RISK when the 🧠 AI check confirms a disaster (medium/high confidence) or a matching sensor agrees (rain ≥ 55, soil ≥ 80, tilt ≥ 2°, vibration ≥ 40)');
         // weather the CCTV sees, when the station photo gave none (the rain plate stays the measurement)
         const cw = lcObs?.weather?.weather;
         if (cw && (!det.weather || det.weather === 'clear') && cw !== 'clear' && WEATHER[cw]) { det.weather = cw; if (['drizzle', 'rain', 'heavy_rain', 'storm'].includes(cw)) det.raining = true; det.sources.push(`📹 Live CCTV weather: ${WEATHER[cw].name.toLowerCase()}`); }

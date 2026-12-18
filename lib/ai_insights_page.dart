@@ -198,7 +198,7 @@ class _AiInsightsPageState extends State<AiInsightsPage> {
                     IconButton(
                       icon: const Icon(Icons.refresh, color: _violet),
                       tooltip: 'Refresh model records',
-                      onPressed: () => setState(() => metrics = loadMetrics()),
+                      onPressed: () => setState(() { metrics = loadMetrics(); }),
                     ),
                   ],
                 ),

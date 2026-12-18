@@ -40,7 +40,7 @@ class _CommandDashboardPageState extends State<CommandDashboardPage> {
   late Future<Map<String,dynamic>> extra;
   Timer? refresh;
   @override
-  void initState(){super.initState(); extra = loadExtra(); refresh = Timer.periodic(const Duration(seconds: 40), (_){if(mounted)setState(()=>extra=loadExtra());});}
+  void initState(){super.initState(); extra = loadExtra(); refresh = Timer.periodic(const Duration(seconds: 40), (_){if(mounted)setState(() { extra = loadExtra(); });});}
   @override
   void dispose(){refresh?.cancel();super.dispose();}
 
@@ -242,7 +242,7 @@ class _CommandDashboardPageState extends State<CommandDashboardPage> {
         Row(children:[const Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
           Text('SmartSlope · Operations Center',style:TextStyle(fontWeight:FontWeight.w900,fontSize:23,color:_ink)),
           Text('ESP32-C6 IoT miniature-slope monitoring and early warning prototype',style:TextStyle(color:_muted,fontSize:11)),
-        ])),IconButton(onPressed:()=>setState(()=>extra=loadExtra()),tooltip:'Refresh external records',icon:const Icon(Icons.refresh,color:_lavender))]),
+        ])),IconButton(onPressed:()=>setState(() { extra = loadExtra(); }),tooltip:'Refresh external records',icon:const Icon(Icons.refresh,color:_lavender))]),
         const SizedBox(height:8),
         if(offline||fault)Container(padding:const EdgeInsets.all(12),decoration:BoxDecoration(color:const Color(0xFFFFF4E8),borderRadius:BorderRadius.circular(12)),child:Row(children:[
           const Icon(Icons.warning_amber_rounded,color:_amber),const SizedBox(width:8),Expanded(child:Text(offline?

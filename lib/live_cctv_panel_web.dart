@@ -245,8 +245,8 @@ class _LiveCctvPanelState extends State<LiveCctvPanel> {
             uploadNote ?? (level == 'HIGH_RISK'
                 ? 'HIGH RISK – CCTV evidence is captured automatically.'
                 : exposed
-                    ? 'People / vehicles in the danger zone are mirrored in the 3D twin. CCTV alone = WARNING alert; CCTV + a matching sensor = HIGH RISK.'
-                    : 'CCTV alone = WARNING alert + 3D highlight · CCTV + matching sensor = HIGH RISK (frame stored automatically).'),
+                    ? 'People / vehicles in the danger zone are mirrored in the 3D twin. Picture change = WARNING; AI-confirmed disaster or CCTV + matching sensor = HIGH RISK.'
+                    : 'Picture change = WARNING · AI-confirmed disaster (🧠, medium/high confidence) or CCTV + matching sensor = HIGH RISK (frame stored automatically).'),
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(fontSize: 12, color: (uploadNote ?? '').startsWith('⚠️') ? const Color(0xFFB91C1C) : const Color(0xFF635B80)),

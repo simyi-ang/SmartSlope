@@ -842,6 +842,7 @@ class _SmartSlopeShellState extends State<SmartSlopeShell> {
                             Icons.warning_amber_outlined,
                             Icons.psychology_outlined,
                             Icons.analytics_outlined,
+                            Icons.campaign_outlined,   // 7th page: Public reports (was missing → RangeError on narrow screens)
                           ][index],
                           size: 22,
                           color: index == tab

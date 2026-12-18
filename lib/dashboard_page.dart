@@ -51,9 +51,19 @@ class DashboardPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Card(
-        child: Padding(
+        // When a grid gives this card a fixed height (equal-height rows), the
+        // content scrolls inside the card instead of overflowing.
+        child: LayoutBuilder(builder: (context, box) {
+          final body = _body();
+          if (!box.hasBoundedHeight) return body;
+          return SingleChildScrollView(primary: false, child: body);
+        }),
+      );
+
+  Widget _body() => Padding(
           padding: const EdgeInsets.all(14),
           child: Column(
+            mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(children: [
@@ -74,8 +84,7 @@ class DashboardPanel extends StatelessWidget {
               child,
             ],
           ),
-        ),
-      );
+        );
 }
 
 class DashboardPage extends StatelessWidget {

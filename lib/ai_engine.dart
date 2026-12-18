@@ -19,6 +19,15 @@ class LocalAssessment {
   final List<String> missingFields;
 }
 
+/// One shared set of thresholds (must match the station firmware constants).
+class RiskRules {
+  static const double soilWet = 60;     // %
+  static const double rainWet = 50;     // %
+  static const double shakePulses = 10; // SW-420 pulses per 60 s (VIB_HIGH_60S)
+  static const double tiltWarn = 3;     // degrees
+  static const double tiltHigh = 5;     // degrees
+}
+
 class SmartSlopeAnalyzer {
   static double? number(dynamic raw) {
     if (raw is num) return raw.toDouble();
@@ -48,30 +57,34 @@ class SmartSlopeAnalyzer {
       if (tilt == null) 'tilt angle',
     ];
 
-    // Demonstration-only thresholds: replace after sensor calibration and
-    // labelled testing. rain_pct must first be verified as a wetness scale.
+    // SAME business rules as the ESP32-C6 station firmware (report Table "Business Rules"):
+    //   BR1  tilt >= 5°                                   -> HIGH_RISK
+    //   BR2  wet (soil >= 60 % or rain >= 50 %) AND shaking (>= 10 pulses / 60 s) -> HIGH_RISK
+    //   BR3  wet only, or shaking only                     -> WARNING
+    //   BR3b 3° <= tilt < 5° (proposal warning band)       -> WARNING
+    // The station also requires BR2 to hold for 2 s; one stored reading cannot show that, so the
+    // station's own stored risk_level stays the authoritative level. This check explains it.
     String level;
     String rule;
     final reasons = <String>[];
-    if (vibration != null && vibration >= 80 && rain != null && rain >= 70) {
+    final wet = (soil != null && soil >= RiskRules.soilWet) || (rain != null && rain >= RiskRules.rainWet);
+    final shaking = vibration != null && vibration >= RiskRules.shakePulses;
+    if (tilt != null && tilt.abs() >= RiskRules.tiltHigh) {
       level = 'HIGH_RISK';
-      rule = 'Branch A: vibration >= 80 AND rain >= 70%';
-      reasons.add(
-          'High vibration and elevated rain-sensor reading occurred together.');
-    } else if (tilt != null && tilt >= 5) {
+      rule = 'BR1: tilt >= ${RiskRules.tiltHigh.toStringAsFixed(0)}°';
+      reasons.add('The measured tilt reached the high-risk limit.');
+    } else if (wet && shaking) {
       level = 'HIGH_RISK';
-      rule = 'Branch B: tilt >= 5°';
-      reasons.add('The reported tilt exceeded the demonstration trigger.');
-    } else if (tilt != null && tilt >= 3) {
+      rule = 'BR2: wet (soil >= ${RiskRules.soilWet.toStringAsFixed(0)}% or rain >= ${RiskRules.rainWet.toStringAsFixed(0)}%) AND shaking (>= ${RiskRules.shakePulses.toStringAsFixed(0)}/60 s)';
+      reasons.add('Wet ground and vibration occurred together (the station also checks that this lasts 2 s).');
+    } else if (wet || shaking) {
       level = 'WARNING';
-      rule = 'Branch C: 3° <= tilt < 5°';
-      reasons.add('Tilt reached the proposal warning range (3–5 degrees).');
-    } else if ((vibration != null && vibration >= 40) ||
-        (soil != null && rain != null && soil >= 65 && rain >= 55)) {
+      rule = wet ? 'BR3: wet only' : 'BR3: shaking only';
+      reasons.add(wet ? 'Soil or rain plate is wet, without vibration.' : 'Vibration detected, while the slope is dry.');
+    } else if (tilt != null && tilt.abs() >= RiskRules.tiltWarn) {
       level = 'WARNING';
-      rule = 'Branch D: elevated vibration or soil-plus-rain';
-      reasons
-          .add('One or more demonstration warning conditions were detected.');
+      rule = 'BR3b: ${RiskRules.tiltWarn.toStringAsFixed(0)}° <= tilt < ${RiskRules.tiltHigh.toStringAsFixed(0)}°';
+      reasons.add('Tilt is in the proposal warning band (3–5 degrees).');
     } else if (soil == null &&
         rain == null &&
         vibration == null &&
@@ -81,8 +94,8 @@ class SmartSlopeAnalyzer {
       reasons.add('The tree cannot assess the missing measurements.');
     } else {
       level = 'NORMAL';
-      rule = 'Branch E: no demonstration trigger matched';
-      reasons.add('Available inputs did not cross the example thresholds.');
+      rule = 'No business rule matched';
+      reasons.add('Available inputs are below every warning threshold.');
     }
 
     if (missing.isNotEmpty) {

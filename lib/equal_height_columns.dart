@@ -46,7 +46,7 @@ class _EqualHeightColumnsState extends State<EqualHeightColumns> {
         children: [
           for (var i = 0; i < cards.length; i++) ...[
             if (i > 0) SizedBox(height: widget.gap),
-            if (i == cards.length - 1) _GrowBy(extra: extra, child: cards[i]) else cards[i],
+            if (i == cards.length - 1) GrowBy(extra: extra, child: cards[i]) else cards[i],
           ],
         ],
       );
@@ -63,8 +63,8 @@ class _EqualHeightColumnsState extends State<EqualHeightColumns> {
 }
 
 /// Lays the child out at its natural height, then (if extra > 0) again at natural height + extra.
-class _GrowBy extends SingleChildRenderObjectWidget {
-  const _GrowBy({required this.extra, required super.child});
+class GrowBy extends SingleChildRenderObjectWidget {
+  const GrowBy({super.key, required this.extra, required super.child});
   final double extra;
   @override
   RenderObject createRenderObject(BuildContext context) => _RenderGrowBy(extra);

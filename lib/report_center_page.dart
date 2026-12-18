@@ -754,7 +754,7 @@ class _ReportComposerState extends State<_ReportComposer> {
                                 },
                               ),
                             OutlinedButton.icon(
-                              onPressed: () => setState(() => data = load()),
+                              onPressed: () => setState(() { data = load(); }),
                               icon: const Icon(Icons.refresh),
                               label: const Text('Refresh data'),
                             ),

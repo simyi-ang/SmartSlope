@@ -102,7 +102,7 @@ class _AlertsPageState extends State<AlertsPage> {
     return results;
   }
 
-  void refresh() => setState(() => loading = load());
+  void refresh() => setState(() { loading = load(); });
 
   Future<void> showEvidence(Map<String, dynamic> event, bool high) async {
     final db = Supabase.instance.client;

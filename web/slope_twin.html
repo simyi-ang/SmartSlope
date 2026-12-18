@@ -460,7 +460,11 @@ const {THREE, Sky, OrbitControls, CSS2DRenderer, CSS2DObject, mergeVertices, pro
 /* =====================================================================
    1. CONSTANTS – thresholds follow the proposal (slide 11) and ai_engine
    ===================================================================== */
-const TH = { soilWarn: 65, rainWarn: 55, rainHigh: 70, vibWarn: 40, vibHigh: 80, tiltWarn: 3, tiltHigh: 5, staleSec: 45, actStaleSec: 45 };
+// Same business rules as the ESP32-C6 firmware and lib/ai_engine.dart (RiskRules):
+// wet = soil >= 60 % OR rain >= 50 %; shaking = >= 10 SW-420 pulses / 60 s; tilt warning 3°, high risk 5°.
+const TH = { soilWarn: 60, rainWarn: 50, rainHigh: 50, vibWarn: 10, vibHigh: 10, tiltWarn: 3, tiltHigh: 5, staleSec: 45, actStaleSec: 45 };
+const isWet = d => (d.soil != null && d.soil >= TH.soilWarn) || (d.rain != null && d.rain >= TH.rainWarn);
+const isShaking = d => d.vib != null && d.vib >= TH.vibWarn;
 const ENG_HALF = 16, BASE = -10, SLIP_HALF = 6;
 const C = { ok: 0x34d399, warn: 0xfbbf24, high: 0xf43f5e, grey: 0x94a3b8, accent: 0x8b7cf6, pred: 0xc4b5fd };
 const $ = id => document.getElementById(id);
@@ -801,17 +805,21 @@ function cctvScene(){
   const A = m.ai && m.ai.relevant && Date.now() - m.ai.at <= 300000 && m.ai.confidence !== 'low' ? m.ai : null;   // 🧠 AI scene check
   if (A) for (const h of [A.situation, ...(A.also || [])]) if (!['clear', 'uncertain'].includes(h) && !hz.includes(h)) hz.push(h);
   const w = A && !['uncertain', 'clear'].includes(A.weather) ? A.weather : m.weather?.weather || '', W = typeof CAMERA_WEATHER !== 'undefined' ? CAMERA_WEATHER[w] : null;
-  return { status: 'ok', source: 'cctv', hazard: hz[0] || '', hazards: hz, weather: w, rainK: W?.rain || 0, cloudK: W?.cloud || 0,
+  const aiHazards = A ? [A.situation, ...(A.also || [])].filter(h => typeof CAMERA_HAZARDS !== 'undefined' && CAMERA_HAZARDS[h]) : [];
+  return { status: 'ok', source: 'cctv', hazard: hz[0] || '', hazards: hz, aiHazards, aiConf: A?.confidence || '', weather: w, rainK: W?.rain || 0, cloudK: W?.cloud || 0,
     crack: hz.some(h => ['slide', 'earthquake'].includes(h)), runoff: hz.includes('flood'),
     people: Math.max(m.counts.peopleInZone || 0, A?.people_in_water || 0), vehicles: hz.length ? m.counts.vehiclesInZone || 0 : 0, reasons: [] };   // exposure only
 }
-// Corroborated escalation (CCTV ↔ sensors). CCTV alone → operator alert + 3D highlight (WARNING).
+// Escalation from the CCTV. Pixel flags alone → operator alert + 3D highlight (WARNING).
+// AI-confirmed disaster (medium/high confidence) → HIGH RISK (aiConfirm).
 // CCTV hazard + a MATCHING physical sensor anomaly (fresh reading) → HIGH RISK: full 3D collapse, 3D barrier + siren.
 // The physical barrier / siren stay under the station's own firmware interlock (it acts on its own sensors).
-const CCTV_TH = { rain: 55, soil: 80, tilt: 2, vib: 40 };
+const CCTV_TH = { rain: TH.rainWarn, soil: TH.soilWarn, tilt: 2, vib: TH.vibWarn };   // same wet / shaking limits as the station rules
 const CCTV_MATCH = { flood: ['rain', 'soil'], slide: ['tilt', 'vib', 'soil', 'rain'], debris_flow: ['soil', 'rain', 'tilt'],
   road_collapse: ['tilt', 'vib', 'rain'], rockfall: ['vib', 'tilt', 'rain'], fallen_tree: ['vib', 'rain'], earthquake: ['vib'], tsunami: ['vib'], wildfire: [] };
 let cctvCorr = null;
+// MLR early warning: the 10-minute forecast reaches the HIGH RISK tilt before the sensors do → WARNING now.
+let earlyWarn = null;
 function corroborate(hz, r){
   if (!r) return null;
   const a = { rain: r.rain >= CCTV_TH.rain && `rain plate ${Math.round(r.rain)}% ≥ ${CCTV_TH.rain}`, soil: r.soil >= CCTV_TH.soil && `soil moisture ${Math.round(r.soil)}% ≥ ${CCTV_TH.soil}`,
@@ -819,6 +827,12 @@ function corroborate(hz, r){
   const hazards = [], reasons = [];
   for (const h of hz) { const hit = (CCTV_MATCH[h] || []).filter(k => a[k]); if (hit.length){ hazards.push(h); reasons.push(`${h.replace('_', ' ')}: ${hit.map(k => a[k]).join(', ')}`); } }
   return hazards.length ? { hazards, reasons } : null;
+}
+// AI-confirmed natural disaster: the cloud vision AI names a disaster with medium/high confidence → HIGH RISK on its own
+// (same rule as a confident station photo). Pixel-only flags (no AI confirmation) and low confidence stay WARNING.
+function aiConfirm(cs){
+  const hz = cs?.aiHazards || [];
+  return hz.length ? { hazards: hz, ai: true, reasons: [`AI vision: ${hazardNames(hz).toLowerCase()} (${cs.aiConf} confidence)`] } : null;
 }
 const CCTV_SLOPE = ['slide', 'debris_flow', 'road_collapse', 'earthquake'];   // hazards that move the slope in 3D
 function cctvLight(){ const m = cctvFresh()?.metrics; const L = m && Number.isFinite(m.refLum) ? m.refLum : null; return L == null ? null : L < 40 ? 'night' : L < 85 ? 'dusk' : 'day'; }
@@ -1551,10 +1565,10 @@ function normRow(r){ if (!r) return null; return { id: r.id, created_at: r.sampl
   ax: num(r.accel_x_g), ay: num(r.accel_y_g), az: num(r.accel_z_g), temp: num(r.temperature), hum: num(r.humidity) }; }
 function ruleLevel(d){
   const { soil, rain, vib, tilt } = d;
-  if (vib != null && vib >= TH.vibHigh && rain != null && rain >= TH.rainHigh) return 'HIGH_RISK';
-  if (tilt != null && tilt >= TH.tiltHigh) return 'HIGH_RISK';
-  if (tilt != null && tilt >= TH.tiltWarn) return 'WARNING';
-  if ((vib != null && vib >= TH.vibWarn) || (soil != null && rain != null && soil >= TH.soilWarn && rain >= TH.rainWarn)) return 'WARNING';
+  if (tilt != null && Math.abs(tilt) >= TH.tiltHigh) return 'HIGH_RISK';          // BR1
+  if (isWet(d) && isShaking(d)) return 'HIGH_RISK';                                  // BR2 (station also holds 2 s)
+  if (isWet(d) || isShaking(d)) return 'WARNING';                                    // BR3
+  if (tilt != null && Math.abs(tilt) >= TH.tiltWarn) return 'WARNING';               // BR3b
   if (soil == null || rain == null || vib == null || tilt == null) return 'UNKNOWN';
   return 'NORMAL';
 }
@@ -1658,8 +1672,8 @@ function slideTrigger(row, now, tiltLimit) {
       (tilt || rain || vib || soil)) reasons.push('stored high risk');
   if (tilt && Math.abs(row.tilt) >= tiltLimit)
     reasons.push('tilt ' + row.tilt + '°');
-  if (rain && vib && row.rain >= TH.rainHigh && row.vib >= TH.vibHigh)
-    reasons.push('rain plate ' + row.rain + '% + vibration ' + row.vib + '/60s');
+  if ((soil || rain) && vib && isWet(row) && isShaking(row))
+    reasons.push('wet (soil ' + row.soil + '%, rain plate ' + row.rain + '%) + vibration ' + row.vib + '/60s');
   return reasons.join(' · ');
 }
 function syncLiveSlide() {
@@ -1682,7 +1696,7 @@ function syncLiveSlide() {
   liveEpisode.running = Boolean(reason);
   liveEpisode.reason = reason;
   $('slideCondition').textContent = 'Live and replay simulation: stored high risk with a measured input, |tilt| ≥ ' +
-    limit + '°, or rain plate ≥ ' + TH.rainHigh + '% together with vibration ≥ ' + TH.vibHigh +
+    limit + '°, or wet (soil ≥ ' + TH.soilWarn + '% or rain plate ≥ ' + TH.rainWarn + '%) together with vibration ≥ ' + TH.vibWarn +
     '/60s. Live reading age ≤ ' + TH.staleSec + ' s.';
 }
 var activePhotoPopup, previousPhotoMode, cameraFrame, cameraHold, cameraAssessmentTime, cameraLayerKind;
@@ -1782,13 +1796,17 @@ function refresh(){
     ? modelOutput>=high?'HIGH_RISK':modelOutput>=warn?'WARNING':'NORMAL' : null;
   const recorded = isComplete(cur) && ['NORMAL','WARNING','HIGH_RISK'].includes(dev) && sys!=='OFFLINE' ? dev : 'UNKNOWN';
   const camNow=shownAssess();
-  const cctvHz = mode === 'live' && !SIMX.active ? (cctvScene()?.hazards || []) : [];
-  cctvCorr = cctvHz.length && !['OFFLINE', 'NO DATA'].includes(sys) ? corroborate(cctvHz, live.row || cur) : null;
+  const cctvS = mode === 'live' && !SIMX.active ? cctvScene() : null, cctvHz = cctvS?.hazards || [];
+  cctvCorr = cctvHz.length ? (!['OFFLINE', 'NO DATA'].includes(sys) && corroborate(cctvHz, live.row || cur)) || aiConfirm(cctvS) : null;
   if(cameraHazard() || cctvCorr)state.level='HIGH_RISK';
   else if((camNow?.level==='WARNING' || cctvHz.length) && mode!=='sim' && ['NORMAL','UNKNOWN'].includes(state.level))state.level='WARNING';   // CCTV alone = alert
+  const fcE = mode === 'live' && !SIMX.active ? forecast() : null;
+  earlyWarn = fcE && fcE.source !== 'none' && fcE.value != null && Math.abs(fcE.value) >= TH.tiltHigh
+    && state.level !== 'HIGH_RISK' && fresh() ? fcE : null;
+  if (earlyWarn) state.level = 'WARNING';   // early warning only: the road is closed by the sensors / confirmed hazards
   syncCctvSlope(cctvHz);
   const zoneLevel = cameraHazard() || cctvCorr?'HIGH_RISK': mode === 'sim' ? (seriesLevel ?? projected ?? rule) : recorded;
-  const zoneSource=cctvCorr?'CCTV + sensor':cameraHazard()?'Live camera':mode==='sim'?(seriesLevel?'Series peak':projected?'Projected tilt':'Illustrative rule'):mode==='replay'?'Replay':'Recorded';
+  const zoneSource=cctvCorr?(cctvCorr.ai?'CCTV AI':'CCTV + sensor'):cameraHazard()?'Live camera':mode==='sim'?(seriesLevel?'Series peak':projected?'Projected tilt':'Illustrative rule'):mode==='replay'?'Replay':'Recorded';
   const keyLabel = $('heatKey');
   if (dashboardPreview) {
     $('previewRisk').textContent = 'D-02 · ' + zoneLevel.replaceAll('_',' ');
@@ -1866,8 +1884,9 @@ function refresh(){
   setTxt('sysChip', `SYSTEM ${sys}`, { ONLINE: C.ok, OFFLINE: C.warn, FAULT: C.high }[sys] ?? C.grey);
   const cctvOnly = mode === 'live' && !SIMX.active && !cctvCorr ? (cctvScene()?.hazards || []) : [];
   const btxt = cameraHazard()?(SIMX.active?'SIMULATION · ':'CAMERA HIGH RISK · ')+hazardNames(cameraHazards())+(SIMX.active&&SIMX.noWarning?' · NO WARNING – traffic still moving':' · twin traffic stopped')
-    : cctvCorr ? 'CCTV + SENSOR HIGH RISK · ' + hazardNames(cctvCorr.hazards) + ' · ' + cctvCorr.reasons.join(' · ') + ' · twin barrier closed'
-    : cctvOnly.length ? 'CCTV ALERT · ' + hazardNames(cctvOnly) + ' seen on camera · no matching sensor anomaly yet – WARNING, waiting for a sensor to confirm'
+    : cctvCorr ? (cctvCorr.ai ? 'CCTV AI HIGH RISK · ' : 'CCTV + SENSOR HIGH RISK · ') + hazardNames(cctvCorr.hazards) + ' · ' + cctvCorr.reasons.join(' · ') + ' · twin barrier closed'
+    : earlyWarn ? `EARLY WARNING · tilt ${num(cur.tilt)?.toFixed(2) ?? '–'}° now, ${earlyWarn.source === 'starter' ? 'starter forecast' : 'MLR'} predicts ${earlyWarn.value.toFixed(2)}° within 10 min (HIGH RISK ≥ ${TH.tiltHigh}°) · prepare to close the road`
+    : cctvOnly.length ? 'CCTV ALERT · ' + hazardNames(cctvOnly) + ' seen on camera · WARNING – HIGH RISK when the AI check confirms it or a sensor agrees'
     : fail.source === 'sensor'
     ? (mode === 'replay' ? 'RECORDED SENSOR' : 'LIVE SENSOR') + ' → SIMULATED SLIDE · ' + liveEpisode.reason + ' · ' + fmtTime(cur.created_at)
     : fail.active ? 'SIMULATED SLOPE FAILURE · illustration only, not sensor evidence' : mode === 'sim' ? 'SCENARIO MODE · simulated inputs and actuator response' :
@@ -2491,15 +2510,17 @@ function explainDecision(){
   else if (tilt >= TH.tiltHigh) add('high', `Tilt ${tilt.toFixed(1)}° ≥ ${TH.tiltHigh}°`);
   else if (tilt >= TH.tiltWarn) add('warn', `Tilt ${tilt.toFixed(1)}° ≥ ${TH.tiltWarn}°`);
   else add('ok', `Tilt ${tilt.toFixed(1)}° (below ${TH.tiltWarn}°)`);
-  const heavy = rain != null && vib != null && rain >= TH.rainHigh && vib >= TH.vibHigh;
-  if (heavy) add('high', `Heavy rain ${Math.round(rain)}% with vibration ${Math.round(vib)}/60 s`);
-  if (soil != null && rain != null && soil >= TH.soilWarn && rain >= TH.rainWarn) add('warn', `Wet soil ${Math.round(soil)}% while raining ${Math.round(rain)}%`);
-  else if (soil != null) add('ok', `Soil moisture ${Math.round(soil)}%` + (rain != null ? ` · rain plate ${Math.round(rain)}%` : ''));
-  if (vib != null && vib >= TH.vibWarn && !heavy) add('warn', `Vibration ${Math.round(vib)}/60 s ≥ ${TH.vibWarn}`);
+  const wetNow = isWet(cur), shakeNow = isShaking(cur), heavy = wetNow && shakeNow;
+  const wetTxt = `soil ${soil == null ? '–' : Math.round(soil)}% · rain plate ${rain == null ? '–' : Math.round(rain)}%`;
+  if (heavy) add('high', `BR2: wet (${wetTxt}) + vibration ${Math.round(vib)}/60 s ≥ ${TH.vibWarn}`);
+  else if (wetNow) add('warn', `BR3: wet only (${wetTxt}; soil ≥ ${TH.soilWarn}% or rain ≥ ${TH.rainWarn}%)`);
+  else if (soil != null || rain != null) add('ok', `Dry: ${wetTxt}`);
+  if (shakeNow && !heavy) add('warn', `BR3: vibration ${Math.round(vib)}/60 s ≥ ${TH.vibWarn}`);
   const dev = String(cur.risk_level ?? '').toUpperCase();
   if (mode !== 'sim' && ['WARNING', 'HIGH_RISK'].includes(dev)) add(dev === 'HIGH_RISK' ? 'high' : 'warn', 'ESP32 recorded ' + dev.replace('_', ' '));
   if (fail.active && fail.source === 'manual') add('high', 'Slope failure simulation is running');
-  if (cctvCorr) add('high', '📹 CCTV + sensor confirmed: ' + cctvCorr.reasons.join(' · ') + ' → HIGH RISK');
+  if (earlyWarn) add('warn', `📈 Early warning: ${earlyWarn.source === 'starter' ? 'starter forecast' : 'MLR'} predicts tilt ${earlyWarn.value.toFixed(2)}° in 10 min ≥ ${TH.tiltHigh}° HIGH RISK threshold`);
+  if (cctvCorr) add('high', (cctvCorr.ai ? '🧠 CCTV AI confirmed a natural disaster: ' : '📹 CCTV + sensor confirmed: ') + cctvCorr.reasons.join(' · ') + ' → HIGH RISK');
   else if (mode === 'live' && !SIMX.active && cctvScene()?.hazards?.length) add('warn', '📹 CCTV sees ' + hazardNames(cctvScene().hazards).toLowerCase() + ' – WARNING until a matching sensor confirms');
   const level = hz ? 'HIGH_RISK' : ['OFFLINE', 'FAULT', 'NO DATA'].includes(sys) ? sys : state.level;
   const top = reasons.find(r => r.st === 'high') || reasons.find(r => r.st === 'warn');
@@ -2833,6 +2854,7 @@ window.SmartSlopeTwin = {
     if (Date.now() - (window._cctvRefreshAt || 0) > 2000){ window._cctvRefreshAt = Date.now(); try { refresh(); } catch (_) {} } },   // people / weather / incidents in the 3D scene   // the DEMO view IS the twin – never mirror it back
   cctvView,
   cctvCorroboration: () => cctvCorr,
+  earlyWarning: () => earlyWarn,
   failState: () => ({ active: fail.active, p: +fail.p.toFixed(2), source: fail.source }),   // diagnostics
   trafficVisible: () => cars.filter(c => c.g.visible).length,
   cctvMirror: () => cctvFresh(),

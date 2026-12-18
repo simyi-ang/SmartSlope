@@ -46,7 +46,7 @@ class _PredictionPanelState extends State<PredictionPanel> {
     final last=predictions.isEmpty?null:predictions.first;
     return DashboardPanel(title:'10-minute Tilt Prediction · Multiple Linear Regression',
       subtitle:'Real trained coefficients, hold-out validation and actual t+10 follow-up — proposal slides 9–10',
-      trailing:IconButton(icon:const Icon(Icons.refresh,color:Color(0xFF8068D8)),onPressed:()=>setState(()=>future=load())),
+      trailing:IconButton(icon:const Icon(Icons.refresh,color:Color(0xFF8068D8)),onPressed:()=>setState(() { future = load(); })),
       child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         Wrap(spacing:8,runSpacing:6,children:[
           Chip(label:Text(model==null?'MODEL NOT TRAINED':'ACTIVE MLR · ${model['version']}')),
@@ -79,6 +79,12 @@ class _PredictionPanelState extends State<PredictionPanel> {
             style:TextStyle(fontSize:12,color:Color(0xFF77798D))),
         ],
         if(model!=null)...[
+          // Plain Text (no Row/Expanded): the card sits in a table row sized by intrinsic height.
+          if(_earlyWarning(last))Container(
+            margin:const EdgeInsets.only(bottom:10),padding:const EdgeInsets.all(12),
+            decoration:BoxDecoration(color:const Color(0xFFFFF4D6),borderRadius:BorderRadius.circular(12),border:Border.all(color:const Color(0xFFE0A100))),
+            child:Text('⚠ EARLY WARNING: tilt is ${displayValue(last?['current_tilt_deg'],'°')} now and the MLR predicts ${displayValue(last?['predicted_tilt_deg'],'°')} by ${displayTime(last?['due_at'])} – at or above the ${_highTiltDeg.toStringAsFixed(0)}° HIGH RISK level. Prepare to close the road and send a team to check the slope.',
+              style:const TextStyle(fontWeight:FontWeight.w700,color:Color(0xFF7A4B00)))),
           Text('Current: ${displayValue(last?['current_tilt_deg'],'°')}     Predicted at t+10: ${displayValue(last?['predicted_tilt_deg'],'°')}     Actual at t+10: ${displayValue(last?['actual_tilt_deg'],'°')}',
             style:const TextStyle(fontWeight:FontWeight.w700)),
           const SizedBox(height:6),Text('Most recent forecast issued: ${displayTime(last?['issued_at'])}; due: ${displayTime(last?['due_at'])}. A forecast is not verified until a subsequent real tilt sample is matched.',
@@ -105,4 +111,17 @@ class _PredictionPanelState extends State<PredictionPanel> {
       ]),
     );
   });
+}
+
+/// HIGH RISK tilt (degrees) used by the station rules.
+const double _highTiltDeg = 5;
+
+/// Early warning: the newest forecast is still pending (issued within 15 min, not yet matched)
+/// and predicts the tilt will reach the HIGH RISK level.
+bool _earlyWarning(Map<String,dynamic>? f){
+  if(f==null||f['actual_tilt_deg'] is num)return false;
+  final p=f['predicted_tilt_deg'], cur=f['current_tilt_deg'];
+  final issued=DateTime.tryParse('${f['issued_at']??''}');
+  if(p is! num||issued==null||DateTime.now().difference(issued).inMinutes>=15)return false;
+  return p.abs()>=_highTiltDeg && !(cur is num && cur.abs()>=_highTiltDeg);
 }
